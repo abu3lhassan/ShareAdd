@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="Download/ShareAdd.apk">Download</a>
+  <a href="Download/ShareAdd-v1.3.0-release.apk">Download 1.3.0</a>
   &nbsp;·&nbsp;
   <a href="#features">Features</a>
   &nbsp;·&nbsp;
@@ -72,9 +72,9 @@ It was designed and built by one developer as an independent project, with a ful
 
 ## Install
 
-1. Download [ShareAdd.apk](Download/ShareAdd.apk) from the Download folder.
+1. Download [ShareAdd-v1.3.0-release.apk](Download/ShareAdd-v1.3.0-release.apk) from the Download folder. The [unified link](Download/ShareAdd.apk) serves the same file.
 2. Open it on your Android phone and allow installation from your browser or file manager when Android asks.
-3. The SHA-256 checksum of ShareAdd.apk is `3955a7afebc9434fff2fd6badce483b0e82864cabc21902fc82578a56c269224`.
+3. The SHA-256 checksum of both APK filenames is `3955a7afebc9434fff2fd6badce483b0e82864cabc21902fc82578a56c269224`.
 
 The APK is signed with the developer's release key. Its certificate fingerprint is:
 
