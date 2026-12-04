@@ -298,6 +298,7 @@ fun EventEditorDialog(
     var draft by rememberSaveable(stateSaver = EditorEventSaver) { mutableStateOf(initial) }
     val baseline = rememberSaveable { eventsToJson(listOf(initial)) }
     var showPlaceMenu by remember { mutableStateOf(false) }
+    var showAdvanced by rememberSaveable { mutableStateOf(!isNew) }
     var pickDate by rememberSaveable { mutableStateOf(false) }
     var pickTime by rememberSaveable { mutableStateOf<String?>(null) } // "time", "opening" or "iqama"
     var confirmDiscard by rememberSaveable { mutableStateOf(false) }
@@ -334,38 +335,48 @@ fun EventEditorDialog(
             LazyColumn {
                 item {
                     Text(if (arabic) "نوع المناسبة" else "Event type")
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(EventTypes.all) { type ->
-                            FilterChip(
-                                selected = draft.type == type,
-                                onClick = {
-                                    val followTemplate = draft.templateId.isBlank() || template.id == defaultTemplateId(defaultTemplateFor(draft.type), draft.language)
-                                    var next = draft.copy(type = type)
-                                    if (followTemplate) next = next.copy(templateId = defaultTemplateId(defaultTemplateFor(type), draft.language))
-                                    if (type == EventTypes.PRAYER && next.prayer.isBlank()) next = next.copy(prayer = Prayers.FAJR)
-                                    if (type == EventTypes.PRAYER && (next.title.isBlank() || next.title == defaultPrayerTitle(draft.prayer, draft.language))) {
-                                        next = next.copy(title = defaultPrayerTitle(next.prayer, next.language))
-                                    }
-                                    draft = next
-                                },
-                                label = { Text(eventTypeLabel(type, arabic)) }
-                            )
+                    Column {
+                        EventTypes.all.chunked(2).forEach { options ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                options.forEach { type ->
+                                    FilterChip(
+                                        selected = draft.type == type,
+                                        onClick = {
+                                            val followTemplate = draft.templateId.isBlank() || template.id == defaultTemplateId(defaultTemplateFor(draft.type), draft.language)
+                                            var next = draft.copy(type = type)
+                                            if (followTemplate) next = next.copy(templateId = defaultTemplateId(defaultTemplateFor(type), draft.language))
+                                            if (type == EventTypes.PRAYER && next.prayer.isBlank()) next = next.copy(prayer = Prayers.FAJR)
+                                            if (type == EventTypes.PRAYER && (next.title.isBlank() || next.title == defaultPrayerTitle(draft.prayer, draft.language))) {
+                                                next = next.copy(title = defaultPrayerTitle(next.prayer, next.language))
+                                            }
+                                            draft = next
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                            label = { Text(eventTypeLabel(type, arabic)) }
+                                    )
+                                }
+                            }
                         }
                     }
 
                     if (draft.type == EventTypes.PRAYER) {
                         Spacer(Modifier.height(8.dp))
                         Text(if (arabic) "الصلاة" else "Prayer")
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(Prayers.all) { p ->
-                                FilterChip(
-                                    selected = draft.prayer == p,
-                                    onClick = {
-                                        val keepTitle = draft.title.isNotBlank() && draft.title != defaultPrayerTitle(draft.prayer, draft.language)
-                                        draft = draft.copy(prayer = p, title = if (keepTitle) draft.title else defaultPrayerTitle(p, draft.language))
-                                    },
-                                    label = { Text(Prayers.label(p, arabic)) }
-                                )
+                        Column {
+                            Prayers.all.chunked(2).forEach { options ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    options.forEach { p ->
+                                        FilterChip(
+                                            selected = draft.prayer == p,
+                                            onClick = {
+                                                val keepTitle = draft.title.isNotBlank() && draft.title != defaultPrayerTitle(draft.prayer, draft.language)
+                                                draft = draft.copy(prayer = p, title = if (keepTitle) draft.title else defaultPrayerTitle(p, draft.language))
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                                label = { Text(Prayers.label(p, arabic)) }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -445,6 +456,15 @@ fun EventEditorDialog(
                             )
                         }
                     }
+                    TextButton(onClick = { showAdvanced = !showAdvanced }) {
+                        Text(if (showAdvanced) {
+                            if (arabic) "إخفاء إعدادات الدعوة" else "Hide invitation options"
+                        } else {
+                            if (arabic) "إعدادات الدعوة والقالب" else "Invitation and template options"
+                        })
+                    }
+                }
+                if (showAdvanced) item {
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(onClick = { pickTime = "opening" }, modifier = Modifier.weight(1f)) {
@@ -555,6 +575,8 @@ fun EventEditorDialog(
                         )
                     }
 
+                }
+                item {
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
                         value = shownText,
@@ -843,7 +865,7 @@ fun InvitationPreviewDialog(
     var confirmForceTemplate by rememberSaveable(event.id) { mutableStateOf(false) }
     var pickShareDate by rememberSaveable(event.id) { mutableStateOf(false) }
     var updateEventTimes by rememberSaveable(event.id) { mutableStateOf(false) }
-    var includePhoto by rememberSaveable(event.id) { mutableStateOf(true) }
+    var includePhoto by rememberSaveable(event.id) { mutableStateOf(false) }
     var includeQr by rememberSaveable(event.id) { mutableStateOf(false) }
     var pickTimeFor by rememberSaveable(event.id) { mutableStateOf<String?>(null) } // "time", "opening" or "iqama"
     var showPhotoPicker by rememberSaveable(event.id) { mutableStateOf(false) }
@@ -893,13 +915,12 @@ fun InvitationPreviewDialog(
      *  - the session date and times, when "update the event with these values" is ticked (never otherwise);
      *  - the house photo actually shared, so the event remembers it (the place photo itself is untouched).
      */
-    fun saveShareChoices(sharedPhoto: String?) {
+    fun saveInvitationEdits() {
         val now = System.currentTimeMillis()
         var updated = event
         val saveTimes = updateEventTimes && timesChanged
         // the template actually used is saved by its stored id (an old built-in id or a missing template is not kept)
         if (saveTimes) updated = applyShareTimes(updated, times, shareTextResult, now, finalText = text).copy(templateId = sessionTemplate.template.id)
-        if (sharedPhoto != null && sharedPhoto != event.invitationPhoto) updated = updated.copy(invitationPhoto = sharedPhoto, updatedAt = now)
         if (updated == event) return
         onUpdateEvent(updated)
         if (saveTimes) {
@@ -1157,6 +1178,11 @@ fun InvitationPreviewDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (updateEventTimes && timesChanged) {
+                    OutlinedButton(onClick = { saveInvitationEdits() }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (arabic) "حفظ التغييرات في المناسبة" else "Save changes to event")
+                    }
+                }
                 Button(
                     onClick = {
                         val photoUri = photoToShare?.let { shareAddImageUri(context, it) }
@@ -1168,7 +1194,6 @@ fun InvitationPreviewDialog(
                             ).show()
                         }
                         val qrFile = if (qrToShare) QrCodes.savePng(context, qrLink!!) else null
-                        saveShareChoices(if (photoUri != null) photoToShare else null)
                         shareInvitation(context, text, photoUri, qrFile, chooser)
                     },
                     modifier = Modifier.fillMaxWidth()
@@ -1181,7 +1206,6 @@ fun InvitationPreviewDialog(
                 }
                 OutlinedButton(
                     onClick = {
-                        saveShareChoices(null)
                         copyText(context, text)
                         Toast.makeText(context, if (arabic) "تم نسخ نص الدعوة" else "Invitation text copied", Toast.LENGTH_SHORT).show()
                     },

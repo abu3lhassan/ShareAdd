@@ -98,6 +98,53 @@ class BackupV2Test {
     }
 
     @Test
+    fun v2_rejectsMissingPlacesButAcceptsExplicitEmptyPlaces() {
+        val incomplete = """{"format":"shareadd-backup","formatVersion":2,"categories":[]}"""
+        try {
+            stage(incomplete.toByteArray())
+            fail("A missing places section must not be treated as an empty list")
+        } catch (e: BackupException) {
+            assertEquals(BackupProblem.DAMAGED, e.problem)
+        }
+        val empty = """{"format":"shareadd-backup","formatVersion":2,"places":[],"categories":[]}"""
+        assertTrue(stage(empty.toByteArray()).places.isEmpty())
+    }
+
+    @Test
+    fun v2_roundTripsDetachedInvitationPhotoOnceAndSkipsUnusedCopies() {
+        val photo = "/old/private/detached.png"
+        val bytes = png(7, 100_000)
+        val events = listOf(
+            event("deleted-place", "deleted").copy(invitationPhoto = photo),
+            event("no-place", null).copy(invitationPhoto = photo)
+        )
+        val snapshot = BackupSnapshot(emptyList(), emptyList(), BackupSettings(true, true),
+            events, emptyList(), 1L, "1.3.0-preview", 5L)
+        val out = ByteArrayOutputStream()
+        val export = writeBackupV2(out, snapshot, { ref -> if (ref == photo) ByteArrayInputStream(bytes) else null })
+        assertEquals(1, export.imagesWritten)
+        assertEquals(0, export.imagesMissing)
+
+        val staged = stage(out.toByteArray())
+        val current = CurrentData(emptyList(), emptyList(), events, emptyList())
+        val restore = planImport(current, staged, ImportMode.REPLACE_ALL, tmp.newFolder(), now = 100L)
+        assertTrue(restore.places.isEmpty())
+        val (source, target) = restore.imagesToCommit.single()
+        assertArrayEquals(bytes, source.readBytes())
+        assertEquals(events.map { it.copy(invitationPhoto = target) }, restore.events)
+        val skip = planImport(current, staged, ImportMode.SKIP_DUPLICATES, tmp.newFolder(), now = 100L)
+        assertEquals(events, skip.events)
+        assertTrue(skip.imagesToCommit.isEmpty())
+        val unrelated = place("deleted", "Unrelated", "https://unrelated.test")
+        val merge = planImport(current.copy(places = listOf(unrelated)), staged, ImportMode.MERGE_ALL,
+            tmp.newFolder(), now = 100L)
+        assertEquals(listOf(unrelated), merge.places)
+        val imported = merge.events.orEmpty().drop(events.size)
+        assertEquals(listOf(null, null), imported.map { it.placeId })
+        assertEquals(List(2) { merge.imagesToCommit.single().second }, imported.map { it.invitationPhoto })
+    }
+
+    @Test
     fun v2_missingImageIsCountedNotFaked() {
         val snapshot = BackupSnapshot(listOf(place("pl-a", "A", "https://a.test", listOf("/gone.png"))), emptyList(),
             BackupSettings(true, true), emptyList(), emptyList(), 1, "1.0", 1)
@@ -265,6 +312,20 @@ class BackupV2Test {
         // and the result that is applied
         assertEquals(listOf("pl-1", "pl-3"), plan.places.map { it.id })
         assertEquals("pl-1", plan.events!!.single().placeId) // event of the skipped repeat points to the kept place
+    }
+
+    @Test
+    fun skipDuplicates_preservesCaseSensitiveMapIdentifiers() {
+        val first = place("a", "First", "https://maps.app.goo.gl/Ab12")
+        val second = place("b", "Second", "https://maps.app.goo.gl/ab12")
+        val staged = stage(exportToBytes(BackupSnapshot(
+            places = listOf(second), categories = emptyList(), settings = BackupSettings(false, false),
+            events = emptyList(), templates = emptyList(), exportedAt = 1,
+            appVersionName = "1.2.1", appVersionCode = 4
+        ), emptyMap()))
+        val plan = planImport(CurrentData(listOf(first), emptyList(), emptyList(), emptyList()), staged,
+            ImportMode.SKIP_DUPLICATES, tmp.newFolder("case-sensitive-images"), now = 100)
+        assertEquals(listOf(first.id, second.id), plan.places.map { it.id })
     }
 
     @Test

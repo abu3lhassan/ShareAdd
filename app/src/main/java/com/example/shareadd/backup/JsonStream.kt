@@ -105,9 +105,14 @@ class JsonIn(reader: Reader, private val maxStringLength: Int = 128 * 1024 * 102
         return t != JsonToken.END_OBJECT && t != JsonToken.END_ARRAY && t != JsonToken.END_DOCUMENT
     }
 
-    fun beginObject() { expect(JsonToken.BEGIN_OBJECT); stack.add(OBJ_EMPTY) }
+    fun beginObject() { expect(JsonToken.BEGIN_OBJECT); pushContainer(OBJ_EMPTY) }
     fun endObject() { expect(JsonToken.END_OBJECT); stack.removeAt(stack.size - 1); afterValue() }
-    fun beginArray() { expect(JsonToken.BEGIN_ARRAY); stack.add(ARR_EMPTY) }
+    fun beginArray() { expect(JsonToken.BEGIN_ARRAY); pushContainer(ARR_EMPTY) }
+
+    private fun pushContainer(type: Int) {
+        if (stack.size >= 64) throw JsonFormatException("JSON is nested too deeply")
+        stack.add(type)
+    }
     fun endArray() { expect(JsonToken.END_ARRAY); stack.removeAt(stack.size - 1); afterValue() }
     fun nextName(): String { expect(JsonToken.NAME); return peekedText }
     fun nextString(): String { expect(JsonToken.STRING); afterValue(); return peekedText }
@@ -289,7 +294,7 @@ class JsonIn(reader: Reader, private val maxStringLength: Int = 128 * 1024 * 102
         while (true) {
             if (!fill()) return -1
             val c = buffer[pos++]
-            if (c != ' ' && c != '\n' && c != '\r' && c != '\t' && c != '﻿') return c.code
+            if (c != ' ' && c != '\n' && c != '\r' && c != '\t' && c != '\uFEFF') return c.code
         }
     }
 

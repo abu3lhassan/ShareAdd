@@ -147,7 +147,7 @@ class EventShareTest {
         val events = listOf(
             prayerEvent(photo = "/data/data/com.example.shareadd/shared_prefs/shareadd_security.xml"),
             prayerEvent(photo = "../../shared_prefs/x.xml").copy(id = "ev-2"),
-            prayerEvent(photo = a).copy(id = "ev-3", placeId = "pl-missing")
+            prayerEvent(photo = "/old/files/shareadd_images/unmatched.png").copy(id = "ev-3", placeId = "pl-missing")
         )
         val staged = exportAndStage(listOf(place("pl-1", listOf(a))), events, mapOf(a to png(1)))
         val plan = planImport(CurrentData(emptyList(), emptyList(), emptyList(), emptyList()), staged, ImportMode.REPLACE_ALL, tmp.newFolder("images"), now = 5)

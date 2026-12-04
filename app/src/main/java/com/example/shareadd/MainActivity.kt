@@ -7,18 +7,23 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Parcelable
 import android.provider.MediaStore
 import android.util.Base64
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -26,7 +31,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -37,8 +45,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -153,9 +163,32 @@ class LockSession : ViewModel() {
     var unlocked: Boolean? = null
 }
 
+internal fun shareAddAuthenticators(apiLevel: Int): Int =
+    if (apiLevel in Build.VERSION_CODES.P..Build.VERSION_CODES.Q) {
+        BiometricManager.Authenticators.BIOMETRIC_STRONG
+    } else {
+        BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+    }
+
 class MainActivity : FragmentActivity() {
 
     private val sharedTextState = mutableStateOf("")
+    private val autoLockGeneration = mutableStateOf(0)
+    private var backgroundedAt: Long? = null
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) backgroundedAt = android.os.SystemClock.elapsedRealtime()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val elapsed = backgroundedAt?.let { android.os.SystemClock.elapsedRealtime() - it }
+        backgroundedAt = null
+        if (elapsed != null && elapsed >= 120_000L && hasPin(this) && loadBoolean(this, "relockAfterBackground", true)) {
+            autoLockGeneration.value += 1
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -173,6 +206,7 @@ class MainActivity : FragmentActivity() {
         setContent {
             ShareAddApp(
                 initialSharedText = sharedTextState.value,
+                autoLockGeneration = autoLockGeneration.value,
                 onSharedTextConsumed = { sharedTextState.value = "" },
                 lockSession = ViewModelProvider(this)[LockSession::class.java],
                 openBiometric = { arabic, onSuccess ->
@@ -203,13 +237,10 @@ class MainActivity : FragmentActivity() {
 
     private fun openBiometric(arabic: Boolean, onSuccess: () -> Unit) {
         val manager = BiometricManager.from(this)
-        val canUse = manager.canAuthenticate(
-            BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        )
+        val authenticators = shareAddAuthenticators(Build.VERSION.SDK_INT)
+        val canUse = manager.canAuthenticate(authenticators)
+        val allowsDeviceCredential = authenticators and BiometricManager.Authenticators.DEVICE_CREDENTIAL != 0
 
-        // BIO-01: the same authenticators as before; when they are not available (no enrolled biometric / device
-        // credential, or this combination is unsupported on Android 9-10), say so instead of doing nothing.
         if (canUse != BiometricManager.BIOMETRIC_SUCCESS) {
             Toast.makeText(
                 this,
@@ -230,14 +261,17 @@ class MainActivity : FragmentActivity() {
             }
         )
 
-        val info = BiometricPrompt.PromptInfo.Builder()
+        val builder = BiometricPrompt.PromptInfo.Builder()
             .setTitle("ShareAdd")
-            .setSubtitle(if (arabic) "افتح التطبيق بالبصمة أو رمز الجهاز" else "Unlock with your biometric or device credential")
-            .setAllowedAuthenticators(
-                BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                        BiometricManager.Authenticators.DEVICE_CREDENTIAL
-            )
-            .build()
+            .setAllowedAuthenticators(authenticators)
+        if (allowsDeviceCredential) {
+            builder.setSubtitle(if (arabic) "افتح التطبيق بالبصمة أو رمز الجهاز" else "Unlock with your biometric or device credential")
+        } else {
+            builder
+                .setSubtitle(if (arabic) "افتح التطبيق بالبصمة" else "Unlock with your biometric")
+                .setNegativeButtonText(if (arabic) "استخدام رمز التطبيق" else "Use app PIN")
+        }
+        val info = builder.build()
 
         prompt.authenticate(info)
     }
@@ -246,6 +280,7 @@ class MainActivity : FragmentActivity() {
 @Composable
 fun ShareAddApp(
     initialSharedText: String,
+    autoLockGeneration: Int,
     onSharedTextConsumed: () -> Unit,
     lockSession: LockSession,
     openBiometric: (Boolean, () -> Unit) -> Unit
@@ -255,6 +290,13 @@ fun ShareAddApp(
     // the unlocked state survives a configuration change (rotation) but not process death: a new process starts locked
     var unlocked by remember { mutableStateOf(lockSession.unlocked ?: !hasPin(context)) }
     var showLockOverlay by remember { mutableStateOf(false) }
+    val screenState = rememberSaveableStateHolder()
+    LaunchedEffect(autoLockGeneration) {
+        if (autoLockGeneration > 0 && unlocked && hasPin(context)) {
+            showLockOverlay = true
+            lockSession.unlocked = false
+        }
+    }
 
     var darkMode by remember { mutableStateOf(loadBoolean(context, "darkMode", true)) }
     var arabic by remember { mutableStateOf(loadBoolean(context, "arabic", true)) }
@@ -283,6 +325,9 @@ fun ShareAddApp(
     // after an import or a recovery rewrote the stores, the settings are read again from storage — before the
     // main screen of that generation is built, so it starts with the imported language/theme
     var settingsGeneration by remember { mutableStateOf(importState.generation) }
+    LaunchedEffect(importState.generation) {
+        if (importState.generation > 0) screenState.removeState(importState.generation - 1)
+    }
     if (settingsGeneration != importState.generation) {
         settingsGeneration = importState.generation
         darkMode = loadBoolean(context, "darkMode", true)
@@ -342,7 +387,7 @@ fun ShareAddApp(
                 ImportRecoveryScreen(arabic)
             } else {
                 // a new generation = the stores were rewritten: the screen is rebuilt from storage, never from old memory
-                key(importState.generation) {
+                screenState.SaveableStateProvider(importState.generation) {
                     ShareAddScreen(
                         initialSharedText = initialSharedText,
                         onSharedTextConsumed = onSharedTextConsumed,
@@ -465,6 +510,15 @@ fun LockScreen(
     var pin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
+    var failedAttempts by rememberSaveable { mutableStateOf(0) }
+    var waitUntil by rememberSaveable { mutableStateOf(0L) }
+    var blocked by remember { mutableStateOf(false) }
+    LaunchedEffect(waitUntil) {
+        val remaining = waitUntil - android.os.SystemClock.elapsedRealtime()
+        blocked = remaining > 0
+        if (remaining > 0) kotlinx.coroutines.delay(remaining)
+        blocked = false
+    }
 
     val firstSetup = !hasPin(context)
 
@@ -546,6 +600,7 @@ fun LockScreen(
                 Spacer(Modifier.height(16.dp))
 
                 Button(
+                    enabled = !blocked,
                     onClick = {
                         if (firstSetup) {
                             if (pin.length < 4) {
@@ -560,7 +615,11 @@ fun LockScreen(
                             if (checkPin(context, pin)) {
                                 onUnlock()
                             } else {
-                                error = if (arabic) "رمز غير صحيح" else "Wrong PIN"
+                                failedAttempts += 1
+                                error = if (failedAttempts % 5 == 0) {
+                                    waitUntil = android.os.SystemClock.elapsedRealtime() + 30_000L
+                                    if (arabic) "انتظر 30 ثانية قبل المحاولة مجددًا" else "Wait 30 seconds before trying again"
+                                } else if (arabic) "رمز غير صحيح" else "Wrong PIN"
                             }
                         }
                     },
@@ -657,13 +716,24 @@ fun ShareAddScreen(
     var favorite by rememberSaveable { mutableStateOf(false) }
     var pinned by rememberSaveable { mutableStateOf(false) }
     var category by rememberSaveable(stateSaver = CategorySaver) { mutableStateOf(categories.firstOrNull() ?: defaultCategories().first()) }
-    var search by remember { mutableStateOf("") }
+    var search by rememberSaveable { mutableStateOf("") }
     var images by rememberSaveable(stateSaver = StringListSaver) { mutableStateOf(listOf<String>()) }
     // DATA-04: true once the user picks a category in the editor; automatic suggestions never override it
     var categoryTouched by rememberSaveable { mutableStateOf(false) }
     // DATA-08: the draft as it was when the editor opened, to detect unsaved changes
     var draftBaseline by rememberSaveable { mutableStateOf("") }
     var showDiscardConfirm by rememberSaveable { mutableStateOf(false) }
+    var draftOwnedImages by rememberSaveable(stateSaver = StringListSaver) { mutableStateOf(emptyList<String>()) }
+
+    fun discardDraftImages(refs: List<String> = draftOwnedImages) {
+        val pending = refs.filter { it in draftOwnedImages }
+        draftOwnedImages = draftOwnedImages - pending.toSet()
+        if (pending.isNotEmpty()) scope.launch(Dispatchers.IO) {
+            pending.forEach {
+                if (isShareAddPrivateImage(context, it)) File(it).delete()
+            }
+        }
+    }
 
     fun draftSignature(): String = listOf(
         placeName, title, url, desc, privateNotes, rating.toString(), favorite.toString(), pinned.toString(),
@@ -746,6 +816,15 @@ fun ShareAddScreen(
     }
 
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingSharedText by rememberSaveable { mutableStateOf<String?>(null) }
+    var editorAttemptedSave by rememberSaveable { mutableStateOf(false) }
+    var filtersExpanded by rememberSaveable { mutableStateOf(false) }
+    var showBulkSharing by rememberSaveable { mutableStateOf(false) }
+    var bulkSelection by rememberSaveable(stateSaver = StringListSaver) { mutableStateOf(emptyList<String>()) }
+    var categoryToDelete by remember { mutableStateOf<Category?>(null) }
+    var categoryDestination by remember { mutableStateOf<Category?>(null) }
+    var showBackupExport by rememberSaveable { mutableStateOf(false) }
+    var relockAfterBackground by remember { mutableStateOf(loadBoolean(context, "relockAfterBackground", true)) }
     var editingPlaceId by rememberSaveable { mutableStateOf<String?>(null) }
     var showCategoryManager by remember { mutableStateOf(false) }
     var showPinChange by remember { mutableStateOf(false) }
@@ -758,7 +837,11 @@ fun ShareAddScreen(
     var showTemplateManager by rememberSaveable { mutableStateOf(false) }
     var qrPlaceId by rememberSaveable { mutableStateOf<String?>(null) }
     var showImportNotice by remember { mutableStateOf(false) }
-    var currentPage by rememberSaveable { mutableStateOf(ShareAddPage.Dashboard) }
+    var currentPage by rememberSaveable { mutableStateOf(ShareAddPage.SavedLocations) }
+    BackHandler(enabled = drawerState.isOpen || currentPage != ShareAddPage.SavedLocations) {
+        if (drawerState.isOpen) scope.launch { drawerState.close() }
+        else currentPage = ShareAddPage.SavedLocations
+    }
     var pendingImport by remember { mutableStateOf<PendingImport?>(null) }
     var importMode by remember { mutableStateOf(ImportMode.SKIP_DUPLICATES) }
     var detailsPlace by remember { mutableStateOf<Place?>(null) }
@@ -783,6 +866,7 @@ fun ShareAddScreen(
 
     /** Opens the editor for one saved place, targeted by its id (never by list position). */
     fun startEdit(place: Place) {
+        editorAttemptedSave = false
         editingPlaceId = place.id
         placeName = place.placeName
         title = place.title
@@ -799,28 +883,37 @@ fun ShareAddScreen(
         showAddDialog = true
     }
 
+    fun openIncomingPlace(text: String) {
+        editorAttemptedSave = false
+        val extractedUrl = extractUrl(text)
+
+        editingPlaceId = null
+        placeName = ""
+        title = ""
+        url = if (extractedUrl.isNotBlank()) extractedUrl else text.trim()
+        desc = text.take(250)
+        privateNotes = ""
+        rating = 0
+        favorite = false
+        pinned = false
+        images = emptyList()
+        category = categories.firstOrNull() ?: defaultCategories().first()
+        category = suggestCategoryFromText(url, desc, categories, category)
+        categoryTouched = false
+        draftBaseline = draftSignature()
+        message = if (arabic) "تم استلام موقع من المشاركة" else "Location received from share"
+        showAddDialog = true
+    }
+
     LaunchedEffect(initialSharedText) {
         if (initialSharedText.isNotBlank()) {
             onSharedTextConsumed()
             if (storageBlocked()) return@LaunchedEffect
-            val extractedUrl = extractUrl(initialSharedText)
-
-            editingPlaceId = null
-            placeName = ""
-            title = ""
-            url = if (extractedUrl.isNotBlank()) extractedUrl else initialSharedText.trim()
-            desc = initialSharedText.take(250)
-            privateNotes = ""
-            rating = 0
-            favorite = false
-            pinned = false
-            images = emptyList()
-            category = categories.firstOrNull() ?: defaultCategories().first()
-            category = suggestCategoryFromText(url, desc, categories, category)
-            categoryTouched = false
-            draftBaseline = draftSignature()
-            message = if (arabic) "تم استلام موقع من المشاركة" else "Location received from share"
-            showAddDialog = true
+            if (showAddDialog && (draftSignature() != draftBaseline || busyText != null)) {
+                pendingSharedText = initialSharedText
+            } else {
+                openIncomingPlace(initialSharedText)
+            }
         }
     }
 
@@ -875,6 +968,7 @@ fun ShareAddScreen(
 
                 // Append to the existing draft images; never replace them.
                 if (copiedImages.isNotEmpty()) {
+                    draftOwnedImages = draftOwnedImages + copiedImages
                     images = images + copiedImages
                 }
 
@@ -939,9 +1033,9 @@ fun ShareAddScreen(
                             if (arabic) " — تعذر تضمين ${s.imagesMissing} صورة غير متاحة" else " — ${s.imagesMissing} unavailable image(s) could not be included"
                         } else ""
                         if (arabic)
-                            "تم حفظ ملف النسخة الاحتياطية (الإصدار 2): ${s.places} مكان، ${s.imagesWritten} صورة، ${s.events} مناسبة، ${s.templates} قالب$missingNote. تم تسليم الملف إلى الموقع المختار؛ تأكد من اكتمال رفعه إن اخترت Google Drive. ملاحظة: الإصدارات القديمة من التطبيق لا تقرأ هذا الملف."
+                            "تم حفظ ملف النسخة الاحتياطية (الإصدار 2): ${s.places} مكان، ${s.imagesWritten} صورة، ${s.events} مناسبة، ${s.templates} قالب$missingNote. تم تسليم الملف إلى الموقع المختار؛ تأكد من اكتمال رفعه إن اخترت Google Drive. يتطلب الاستيراد إصدارًا يدعم صيغة النسخ 2."
                         else
-                            "Backup file saved (version 2): ${s.places} places, ${s.imagesWritten} images, ${s.events} events, ${s.templates} templates$missingNote. The file was handed to the chosen location; check that the upload finished if you chose Google Drive. Note: older app versions cannot read this file."
+                            "Backup file saved (version 2): ${s.places} places, ${s.imagesWritten} images, ${s.events} events, ${s.templates} templates$missingNote. The file was handed to the chosen location; check that the upload finished if you chose Google Drive. Import requires a version that supports Backup v2."
                     }
                     is ExportOutcome.Failed -> if (arabic) {
                         "فشل تصدير النسخة الاحتياطية" + if (outcome.incompleteFileRemoved) "، وتم حذف الملف غير المكتمل" else "؛ قد يبقى ملف غير مكتمل في الموقع المختار — احذفه ولا تعتمد عليه"
@@ -990,6 +1084,7 @@ fun ShareAddScreen(
                             BackupProblem.NOT_A_BACKUP -> if (arabic) "الملف ليس نسخة احتياطية من ShareAdd. لم يتم تغيير أي بيانات." else "This file is not a ShareAdd backup. No data was changed."
                             BackupProblem.EMPTY -> if (arabic) "ملف النسخة الاحتياطية فارغ. لم يتم تغيير أي بيانات." else "The backup file is empty. No data was changed."
                             BackupProblem.IMAGE_CHECK_FAILED -> if (arabic) "صور النسخة الاحتياطية لا تطابق بصمتها (الملف تالف). لم يتم تغيير أي بيانات." else "Backup images do not match their checksums (damaged file). No data was changed."
+                            BackupProblem.TOO_LARGE -> if (arabic) "حجم النسخة يتجاوز حد الاستيراد (1 غيغابايت)." else "The backup exceeds the 1 GiB import limit."
                             BackupProblem.DAMAGED -> if (arabic) "ملف النسخة الاحتياطية تالف أو غير مكتمل. لم يتم تغيير أي بيانات." else "The backup file is damaged or incomplete. No data was changed."
                         }
                         Toast.makeText(context, message, Toast.LENGTH_LONG).show()
@@ -999,25 +1094,27 @@ fun ShareAddScreen(
         }
     }
 
-    val filtered = places.filter {
-        val matchesSearch = matchesSmartSearch(it, search)
+    val filtered = remember(places, search, filterCategory, onlyFavorite, onlyPinned, sortMode) {
+        places.filter {
+            val matchesSearch = matchesSmartSearch(it, search)
 
-        val matchesCategory = filterCategory == null ||
-                (it.categoryAr == filterCategory!!.ar && it.categoryEn == filterCategory!!.en)
+            val matchesCategory = filterCategory == null ||
+                    (it.categoryAr == filterCategory!!.ar && it.categoryEn == filterCategory!!.en)
 
-        val matchesFavorite = !onlyFavorite || it.favorite
-        val matchesPinned = !onlyPinned || it.pinned
+            val matchesFavorite = !onlyFavorite || it.favorite
+            val matchesPinned = !onlyPinned || it.pinned
 
-        matchesSearch && matchesCategory && matchesFavorite && matchesPinned
-    }.sortedWith(
-        when (sortMode) {
-            "rating" -> compareByDescending<Place> { it.pinned }.thenByDescending { it.rating }.thenByDescending { it.updatedAt }
-            "favorite" -> compareByDescending<Place> { it.favorite }.thenByDescending { it.updatedAt }
-            "oldest" -> compareBy<Place> { it.createdAt }
-            "updated" -> compareByDescending<Place> { it.updatedAt }
-            else -> compareByDescending<Place> { it.pinned }.thenByDescending { it.createdAt }
-        }
-    )
+            matchesSearch && matchesCategory && matchesFavorite && matchesPinned
+        }.sortedWith(
+            when (sortMode) {
+                "rating" -> compareByDescending<Place> { it.pinned }.thenByDescending { it.rating }.thenByDescending { it.updatedAt }
+                "favorite" -> compareByDescending<Place> { it.favorite }.thenByDescending { it.updatedAt }
+                "oldest" -> compareBy<Place> { it.createdAt }
+                "updated" -> compareByDescending<Place> { it.updatedAt }
+                else -> compareByDescending<Place> { it.pinned }.thenByDescending { it.createdAt }
+            }
+        )
+    }
 
     if (showStorageWarning) {
         AlertDialog(
@@ -1441,6 +1538,7 @@ fun ShareAddScreen(
             confirmButton = {
                 Button(onClick = {
                     showDiscardConfirm = false
+                    discardDraftImages()
                     showAddDialog = false
                     editingPlaceId = null
                 }) {
@@ -1554,29 +1652,8 @@ fun ShareAddScreen(
                 }
             },
             onDelete = { toDelete ->
-                if (categories.size <= 1) {
-                    message = if (arabic) "لا يمكن حذف آخر تصنيف" else "Cannot Delete Last Category"
-                } else {
-                    val fallback = categories.firstOrNull {
-                        !(it.ar == toDelete.ar && it.en == toDelete.en)
-                    } ?: defaultCategories().first()
-
-                    categories = categories.filterNot {
-                        it.ar == toDelete.ar && it.en == toDelete.en
-                    }
-
-                    places = places.map {
-                        if (it.categoryAr == toDelete.ar && it.categoryEn == toDelete.en)
-                            it.copy(categoryAr = fallback.ar, categoryEn = fallback.en, updatedAt = System.currentTimeMillis())
-                        else it
-                    }
-
-                    if (category.ar == toDelete.ar && category.en == toDelete.en) {
-                        category = fallback
-                    }
-
-                    message = if (arabic) "تم حذف التصنيف" else "Category Deleted"
-                }
+                categoryDestination = null
+                categoryToDelete = toDelete
             },
             onClose = {
                 showCategoryManager = false
@@ -1586,6 +1663,48 @@ fun ShareAddScreen(
                 newCategoryAr = ""
                 newCategoryEn = ""
             }
+        )
+    }
+
+    categoryToDelete?.let { deleting ->
+        val destinations = categories.filterNot { it == deleting }
+        val affected = places.count { it.categoryAr == deleting.ar && it.categoryEn == deleting.en }
+        val destination = if (affected == 0) destinations.firstOrNull() else categoryDestination
+        AlertDialog(
+            onDismissRequest = { categoryToDelete = null },
+            title = { Text((if (arabic) "حذف " else "Delete ") + categoryName(deleting, arabic) + "؟") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(when {
+                        destinations.isEmpty() -> if (arabic) "يجب أن يبقى تصنيف واحد على الأقل." else "Keep at least one category."
+                        affected == 0 -> if (arabic) "لا توجد أماكن في هذا التصنيف." else "This category has no places."
+                        else -> if (arabic) "اختر تصنيفًا لنقل $affected من الأماكن إليه." else "Choose where to move $affected place(s)."
+                    })
+                    if (affected > 0) destinations.forEach { item ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = item == destination, onClick = { categoryDestination = item })
+                            Text(categoryName(item, arabic))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = destination != null, onClick = {
+                    if (destination != null && !storageBlocked()) {
+                        val now = System.currentTimeMillis()
+                        places = places.map {
+                            if (it.categoryAr == deleting.ar && it.categoryEn == deleting.en)
+                                it.copy(categoryAr = destination.ar, categoryEn = destination.en, updatedAt = now)
+                            else it
+                        }
+                        categories = destinations
+                        if (category == deleting) category = destination
+                        if (filterCategory == deleting) filterCategory = null
+                        categoryToDelete = null
+                    }
+                }) { Text(if (arabic) "حذف التصنيف" else "Delete category") }
+            },
+            dismissButton = { TextButton(onClick = { categoryToDelete = null }) { Text(if (arabic) "إلغاء" else "Cancel") } }
         )
     }
 
@@ -1622,6 +1741,7 @@ fun ShareAddScreen(
             category = category,
             images = images,
             editing = editingPlaceId != null,
+            attemptedSave = editorAttemptedSave,
             onPlaceNameChange = { placeName = it },
             onTitleChange = { title = it },
             onUrlChange = {
@@ -1648,6 +1768,7 @@ fun ShareAddScreen(
             onChooseImages = { imagePicker.launch(arrayOf("image/*")) },
             onRemoveImage = { removeUri ->
                 images = images.filterNot { it == removeUri }
+                discardDraftImages(listOf(removeUri))
             },
             onManageCategories = { showCategoryManager = true },
             onDismiss = {
@@ -1663,12 +1784,9 @@ fun ShareAddScreen(
                 }
             },
             onSave = {
+                editorAttemptedSave = true
                 val checkedUrl = normalizeMapUrl(url)
-                if (placeName.isNotBlank() && title.isNotBlank() && url.isNotBlank() && checkedUrl == null) {
-                    // MAP-01: the dialog stays open with the entered data; the message is shown above the dialog
-                    message = if (arabic) "رابط الخريطة غير صالح" else "The map link is not valid"
-                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                } else if (placeName.isNotBlank() && title.isNotBlank() && checkedUrl != null) {
+                if (placeName.isNotBlank() && title.isNotBlank() && checkedUrl != null) {
                     val fixedUrl = checkedUrl
                     val now = System.currentTimeMillis()
 
@@ -1704,18 +1822,46 @@ fun ShareAddScreen(
                     rating = 0
                     favorite = false
                     pinned = false
+                    draftOwnedImages = emptyList()
                     images = emptyList()
                     category = categories.firstOrNull() ?: defaultCategories().first()
                     message = ""
                     editingPlaceId = null
                     showAddDialog = false
-                } else {
-                    message = if (arabic)
-                        "فضلاً أدخل اسم العنوان والعنوان المختصر والرابط"
-                    else
-                        "Please Enter Address Name, Short Address, And Link"
                 }
             }
+        )
+    }
+
+    pendingSharedText?.takeIf { busyText == null }?.let { text ->
+        AlertDialog(
+            onDismissRequest = { pendingSharedText = null },
+            title = { Text(if (arabic) "وصل رابط جديد" else "A new link arrived") },
+            text = { Text(if (arabic) "لديك تعديلات غير محفوظة. هل تريد متابعة المسودة أم استبدالها بالرابط الجديد؟"
+                else "You have unsaved changes. Keep editing or replace this draft with the new link?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingSharedText = null
+                    openIncomingPlace(text)
+                }) { Text(if (arabic) "استبدال المسودة" else "Replace draft") }
+            },
+            dismissButton = { Button(onClick = { pendingSharedText = null }) { Text(if (arabic) "متابعة المسودة" else "Keep editing") } }
+        )
+    }
+
+    if (showBackupExport) {
+        AlertDialog(
+            onDismissRequest = { showBackupExport = false },
+            title = { Text(if (arabic) "محتويات النسخة الاحتياطية" else "Backup contents") },
+            text = { Text(if (arabic) "يتضمن الملف العناوين والصور والملاحظات الخاصة والمناسبات والقوالب والإعدادات. يمكن لمن يملك نسخة منه قراءة هذه البيانات."
+                else "This file contains addresses, photos, private notes, events, templates, and settings. Anyone with a copy can read these contents.") },
+            confirmButton = {
+                Button(onClick = {
+                    showBackupExport = false
+                    exportLauncher.launch("shareadd-backup-" + System.currentTimeMillis() + ".json")
+                }) { Text(if (arabic) "اختيار مكان الحفظ" else "Choose destination") }
+            },
+            dismissButton = { TextButton(onClick = { showBackupExport = false }) { Text(if (arabic) "إلغاء" else "Cancel") } }
         )
     }
 
@@ -1731,6 +1877,7 @@ fun ShareAddScreen(
 
     fun openAddDialog() {
         if (storageBlocked()) return
+        editorAttemptedSave = false
         editingPlaceId = null
         placeName = ""
         title = ""
@@ -1780,12 +1927,30 @@ fun ShareAddScreen(
                         scope.launch { drawerState.close() }
                     },
                     onExport = {
-                        if (!storageBlocked()) exportLauncher.launch("shareadd-backup-${System.currentTimeMillis()}.json")
+                        if (!storageBlocked()) showBackupExport = true
                         scope.launch { drawerState.close() }
                     },
                     onImport = {
                         if (!storageBlocked()) showImportNotice = true
                         scope.launch { drawerState.close() }
+                    },
+                    darkMode = darkMode,
+                    onToggleArabic = {
+                        scope.launch {
+                            drawerState.close()
+                            onToggleArabic()
+                        }
+                    },
+                    onToggleDark = {
+                        scope.launch {
+                            drawerState.close()
+                            onToggleDark()
+                        }
+                    },
+                    relockAfterBackground = relockAfterBackground,
+                    onToggleRelock = {
+                        relockAfterBackground = !relockAfterBackground
+                        saveBoolean(context, "relockAfterBackground", relockAfterBackground)
                     },
                     onLock = {
                         onLock()
@@ -1800,460 +1965,373 @@ fun ShareAddScreen(
                 .fillMaxSize()
                 .background(gradient)
         ) {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(16.dp)
+            Column(
+                modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
             ) {
-                item {
-                    TopQuickControls(
-                        arabic = arabic,
-                        darkMode = darkMode,
-                        onMenu = { scope.launch { drawerState.open() } },
-                        onToggleArabic = onToggleArabic,
-                        onToggleDark = onToggleDark
-                    )
+                ShareAddMasthead(
+                    arabic = arabic,
+                    darkMode = darkMode,
+                    currentPage = currentPage,
+                    onMenu = { scope.launch { drawerState.open() } },
+                    onNavigate = { currentPage = it }
+                )
 
-                    Spacer(Modifier.height(10.dp))
-
-                    HeroHeaderCard(arabic = arabic, totalPlaces = places.size)
-
-                    if (!storageWritable) {
-                        Spacer(Modifier.height(10.dp))
-                        Text(storageWarningText, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
-                    }
-
-                    if (message.isNotBlank()) {
-                        Spacer(Modifier.height(10.dp))
-                        Text(message, color = MaterialTheme.colorScheme.secondary)
-                    }
-
-                    Spacer(Modifier.height(16.dp))
-
-                    if (currentPage == ShareAddPage.Dashboard) {
-                        DashboardMainContent(
-                            arabic = arabic,
-                            places = places,
-                            categories = categories,
-                            search = search,
-                            filteredCount = filtered.size,
-                            onSearchChange = { search = it },
-                            onAdd = { openAddDialog() },
-                            onOpenSavedLocations = { currentPage = ShareAddPage.SavedLocations }
-                        )
-                    } else if (currentPage == ShareAddPage.SavedLocations) {
-                        SavedLocationsHeader(
-                            arabic = arabic,
-                            search = search,
-                            onSearchChange = { search = it },
-                            onAdd = { openAddDialog() }
-                        )
-
-                        Spacer(Modifier.height(10.dp))
-
-                        FilterAndSortSection(
-                            arabic = arabic,
-                            categories = categories,
-                            filterCategory = filterCategory,
-                            onlyFavorite = onlyFavorite,
-                            onlyPinned = onlyPinned,
-                            sortMode = sortMode,
-                            onFilterCategoryChange = { filterCategory = it },
-                            onFavoriteChange = { onlyFavorite = it },
-                            onPinnedChange = { onlyPinned = it },
-                            onSortChange = { sortMode = it }
-                        )
-
-                        Spacer(Modifier.height(14.dp))
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = {
-                                    sharePlacesList(context, places, arabic, if (arabic) "كل العناوين" else "All Addresses")
-                                },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(if (arabic) "مشاركة الكل" else "Share All")
-                            }
-
-                            OutlinedButton(
-                                onClick = {
-                                    sharePlacesList(context, filtered, arabic, if (arabic) "القائمة الحالية" else "Current List")
-                                },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(if (arabic) "مشاركة الظاهر" else "Share Current")
-                            }
-                        }
-
-                        Spacer(Modifier.height(18.dp))
-
-                        Text(
-                            if (arabic) "المواقع المحفوظة: ${filtered.size}" else "Saved Locations: ${filtered.size}",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            fontWeight = FontWeight.Bold
-                        )
-
-                        Spacer(Modifier.height(10.dp))
-
-                        if (filtered.isEmpty()) {
-                            EmptyAddressesCard(arabic = arabic)
-                            Spacer(Modifier.height(10.dp))
-                        }
-                    }
-                }
-
-                if (currentPage == ShareAddPage.Events) {
-                    eventsPageItems(
-                        arabic = arabic,
-                        events = events,
-                        places = places,
-                        onNewEvent = {
-                            if (!storageBlocked()) {
-                                val now = System.currentTimeMillis()
-                                editingEventIsNew = true
-                                editingEvent = ShareEvent(
-                                    id = newEventId(),
-                                    type = EventTypes.GENERAL,
-                                    // the stored default template of the type, in the invitation language
-                                    templateId = defaultTemplateId(defaultTemplateFor(EventTypes.GENERAL), if (arabic) "ar" else "en"),
-                                    language = if (arabic) "ar" else "en",
-                                    // new events: weekday only; the date line is opt-in
-                                    showDate = false,
-                                    createdAt = 0L,
-                                    updatedAt = now
+                key(currentPage) {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (!storageWritable || message.isNotBlank()) {
+                            item {
+                                Text(
+                                    if (storageWritable) message else storageWarningText,
+                                    color = if (storageWritable) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite }
                                 )
                             }
-                        },
-                        onManageTemplates = { if (!storageBlocked()) showTemplateManager = true },
-                        onPreview = { previewEventId = it.id },
-                        onEdit = {
-                            if (!storageBlocked()) {
-                                editingEventIsNew = false
-                                editingEvent = it
+                        }
+                        if (currentPage == ShareAddPage.Dashboard) {
+                            item {
+                                StatisticsCard(arabic, places, categories) { metric ->
+                                    onlyFavorite = metric == "favorites"
+                                    onlyPinned = metric == "pinned"
+                                    filterCategory = null
+                                    search = if (metric == "rated") "5 stars" else ""
+                                    currentPage = ShareAddPage.SavedLocations
+                                }
                             }
-                        },
-                        onDuplicate = {
-                            if (!storageBlocked()) {
-                                editingEventIsNew = true
-                                editingEvent = it.copy(id = newEventId(), createdAt = 0L, updatedAt = System.currentTimeMillis())
+                        }
+                        if (currentPage == ShareAddPage.SavedLocations) {
+                            item {
+                                TextField(
+                                    value = search,
+                                    onValueChange = { search = it },
+                                    label = { Text(if (arabic) "ابحث عن مكان" else "Search places") },
+                                    leadingIcon = { SearchOutline(MaterialTheme.colorScheme.primary) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(20.dp),
+                                    colors = TextFieldDefaults.colors(
+                                        focusedContainerColor = MaterialTheme.colorScheme.surface,
+                                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                                        focusedIndicatorColor = Color.Transparent,
+                                        unfocusedIndicatorColor = Color.Transparent
+                                    ),
+                                    modifier = Modifier.fillMaxWidth().border(
+                                        1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
+                                        RoundedCornerShape(20.dp)
+                                    )
+                                )
+                                Row(
+                                    Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Button(
+                                        onClick = { openAddDialog() },
+                                        shape = RoundedCornerShape(18.dp),
+                                        modifier = Modifier.weight(1.35f).heightIn(min = 48.dp)
+                                    ) {
+                                        Text(if (arabic) "+ إضافة مكان" else "+ Add place", fontWeight = FontWeight.SemiBold)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { filtersExpanded = !filtersExpanded },
+                                        shape = RoundedCornerShape(18.dp),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)),
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                    ) {
+                                        val active = listOf(filterCategory != null, onlyFavorite, onlyPinned, sortMode != "pinned_newest").count { it }
+                                        val label = if (arabic) "الفلاتر" else "Filters"
+                                        Text(if (active == 0) label else "$label ($active)")
+                                    }
+                                }
+                                if (filtersExpanded) {
+                                    FilterAndSortSection(
+                                        arabic, categories, filterCategory, onlyFavorite, onlyPinned, sortMode,
+                                        { filterCategory = it }, { onlyFavorite = it },
+                                        { onlyPinned = it }, { sortMode = it }
+                                    )
+                                }
+                                if (places.isEmpty()) {
+                                    EmptyAddressesCard(arabic)
+                                } else if (filtered.isEmpty()) {
+                                    Text(if (arabic) "لا توجد نتائج مطابقة" else "No matching places")
+                                    TextButton(onClick = {
+                                        search = ""
+                                        filterCategory = null
+                                        onlyFavorite = false
+                                        onlyPinned = false
+                                    }) { Text(if (arabic) "مسح البحث والفلاتر" else "Clear search and filters") }
+                                } else {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            (if (arabic) "الأماكن" else "Places") + " (" + filtered.size + ")",
+                                            style = MaterialTheme.typography.titleMedium
+                                        )
+                                        TextButton(onClick = {
+                                            bulkSelection = emptyList()
+                                            showBulkSharing = true
+                                        }) { Text(if (arabic) "تحديد للمشاركة" else "Select to share") }
+                                    }
+                                }
                             }
-                        },
-                        onDelete = { if (!storageBlocked()) deleteEventId = it.id }
-                    )
-                }
+                        }
 
-                if (currentPage == ShareAddPage.SavedLocations) {
-                    items(filtered, key = { it.id }) { place ->
-                        PlaceCard(
-                            place = place,
-                            arabic = arabic,
-                            onOpenExternal = {
-                                openMapLink(context, place.url, arabic)
-                            },
-                            onShareText = {
-                                shareOptionsPlace = place
-                            },
-                            onShareImages = {
-                                sharePlace(context, place, arabic, includeImages = true, text = placeText(place))
-                            },
-                            onDetails = {
-                                detailsPlace = place
-                            },
-                            onEdit = {
-                                if (storageBlocked()) return@PlaceCard
-                                startEdit(place)
-                            },
-                            onDelete = {
-                                if (storageBlocked()) return@PlaceCard
-                                deletePlaceId = place.id
-                            },
-                            onCopyLink = {
-                                copyText(context, place.url)
-                                Toast.makeText(context, if (arabic) "تم نسخ الرابط" else "Link Copied", Toast.LENGTH_SHORT).show()
+                        if (currentPage == ShareAddPage.Events) {
+                            eventsPageItems(
+                                arabic = arabic,
+                                events = events,
+                                places = places,
+                                onNewEvent = {
+                                    if (!storageBlocked()) {
+                                        val now = System.currentTimeMillis()
+                                        editingEventIsNew = true
+                                        editingEvent = ShareEvent(
+                                            id = newEventId(),
+                                            type = EventTypes.GENERAL,
+                                            // the stored default template of the type, in the invitation language
+                                            templateId = defaultTemplateId(defaultTemplateFor(EventTypes.GENERAL), if (arabic) "ar" else "en"),
+                                            language = if (arabic) "ar" else "en",
+                                            // new events: weekday only; the date line is opt-in
+                                            showDate = false,
+                                            createdAt = 0L,
+                                            updatedAt = now
+                                        )
+                                    }
+                                },
+                                onManageTemplates = { if (!storageBlocked()) showTemplateManager = true },
+                                onPreview = { previewEventId = it.id },
+                                onEdit = {
+                                    if (!storageBlocked()) {
+                                        editingEventIsNew = false
+                                        editingEvent = it
+                                    }
+                                },
+                                onDuplicate = {
+                                    if (!storageBlocked()) {
+                                        editingEventIsNew = true
+                                        editingEvent = it.copy(id = newEventId(), createdAt = 0L, updatedAt = System.currentTimeMillis())
+                                    }
+                                },
+                                onDelete = { if (!storageBlocked()) deleteEventId = it.id }
+                            )
+                        }
+
+                        if (currentPage == ShareAddPage.SavedLocations) {
+                            items(filtered, key = { it.id }) { place ->
+                                PlaceCard(
+                                    place = place,
+                                    arabic = arabic,
+                                    onOpenExternal = {
+                                        openMapLink(context, place.url, arabic)
+                                    },
+                                    onShareText = {
+                                        shareOptionsPlace = place
+                                    },
+                                    onShareImages = {
+                                        sharePlace(context, place, arabic, includeImages = true, text = placeText(place))
+                                    },
+                                    onDetails = {
+                                        detailsPlace = place
+                                    },
+                                    onEdit = {
+                                        if (storageBlocked()) return@PlaceCard
+                                        startEdit(place)
+                                    },
+                                    onDelete = {
+                                        if (storageBlocked()) return@PlaceCard
+                                        deletePlaceId = place.id
+                                    },
+                                    onCopyLink = {
+                                        copyText(context, place.url)
+                                        Toast.makeText(context, if (arabic) "تم نسخ الرابط" else "Link Copied", Toast.LENGTH_SHORT).show()
+                                    }
+                                )
                             }
-                        )
+                        }
                     }
                 }
             }
         }
     }
+
+    if (showBulkSharing) {
+        BulkPlaceShareDialog(arabic, filtered, bulkSelection, { bulkSelection = it }, { showBulkSharing = false })
+    }
 }
 
 
 @Composable
-fun DashboardMainContent(
+private fun ShareAddMasthead(
     arabic: Boolean,
-    places: List<Place>,
-    categories: List<Category>,
-    search: String,
-    filteredCount: Int,
-    onSearchChange: (String) -> Unit,
-    onAdd: () -> Unit,
-    onOpenSavedLocations: () -> Unit
+    darkMode: Boolean,
+    currentPage: ShareAddPage,
+    onMenu: () -> Unit,
+    onNavigate: (ShareAddPage) -> Unit
 ) {
-    OutlinedTextField(
-        value = search,
-        onValueChange = onSearchChange,
-        label = { Text(if (arabic) "بحث سريع عن موقع" else "Quick Search Locations") },
-        modifier = Modifier.fillMaxWidth(),
-        singleLine = true
-    )
-
-    Spacer(Modifier.height(10.dp))
-
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(
-            onClick = onAdd,
-            modifier = Modifier.weight(1f)
-        ) {
-            Text(if (arabic) "+ إضافة موقع" else "+ Add Location")
-        }
-
-        OutlinedButton(
-            onClick = onOpenSavedLocations,
-            modifier = Modifier.weight(1f)
-        ) {
-            Text(if (arabic) "المحفوظة" else "Saved")
-        }
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(26.dp)
+    val gradient = if (darkMode) {
+        listOf(Color(0xFF302749), Color(0xFF1D2535), Color(0xFF153837))
+    } else {
+        listOf(Color(0xFFECE1FF), Color(0xFFF6F1FF), Color(0xFFDCF2EE))
     }
-
-    if (search.isNotBlank()) {
-        Spacer(Modifier.height(8.dp))
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.20f))
-        ) {
-            Text(
-                text = if (arabic)
-                    "نتائج البحث الحالية: $filteredCount — افتح المواقع المحفوظة لإدارتها."
-                else
-                    "Current search results: $filteredCount — open Saved Locations to manage them.",
-                modifier = Modifier.padding(12.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center
-            )
-        }
-    }
-
-    Spacer(Modifier.height(12.dp))
-
-    StatisticsCard(
-        arabic = arabic,
-        places = places,
-        categories = categories
+    val destinations = listOf(
+        ShareAddPage.SavedLocations to if (arabic) "المحفوظة" else "Places",
+        ShareAddPage.Events to if (arabic) "المناسبات" else "Events",
+        ShareAddPage.Dashboard to if (arabic) "الإحصائيات" else "Statistics"
     )
-
-    Spacer(Modifier.height(12.dp))
-
-    DashboardNavigationCard(
-        arabic = arabic,
-        totalPlaces = places.size,
-        filteredCount = filteredCount,
-        onOpenSavedLocations = onOpenSavedLocations
-    )
-}
-
-@Composable
-fun DashboardNavigationCard(
-    arabic: Boolean,
-    totalPlaces: Int,
-    filteredCount: Int,
-    onOpenSavedLocations: () -> Unit
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .shadow(10.dp, RoundedCornerShape(26.dp)),
-        shape = RoundedCornerShape(26.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    Column(
+        Modifier.fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 10.dp)
+            .clip(shape)
+            .background(Brush.horizontalGradient(gradient))
+            .border(1.dp, colors.primary.copy(alpha = 0.22f), shape)
+            .padding(10.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f),
-                            MaterialTheme.colorScheme.surface
-                        )
-                    )
-                )
-                .padding(16.dp)
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            Surface(
+                onClick = onMenu,
+                modifier = Modifier.size(48.dp).semantics {
+                    contentDescription = if (arabic) "فتح القائمة" else "Open menu"
+                },
+                shape = RoundedCornerShape(16.dp),
+                color = colors.surface.copy(alpha = 0.76f),
+                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.32f))
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        if (arabic) "المواقع المحفوظة" else "Saved Locations",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Text(
-                        if (arabic)
-                            "القائمة الكاملة والفلاتر والكروت في صفحة مستقلة لتقليل الازدحام."
-                        else
-                            "The full list, filters, and cards now live on a dedicated page to reduce clutter.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall
-                    )
+                Box(contentAlignment = Alignment.Center) {
+                    val ink = colors.primary
+                    Canvas(Modifier.size(22.dp)) {
+                        listOf(0.26f, 0.50f, 0.74f).forEach { y ->
+                            drawLine(ink, Offset(size.width * 0.12f, size.height * y),
+                                Offset(size.width * 0.88f, size.height * y), 2.dp.toPx(), StrokeCap.Round)
+                        }
+                    }
                 }
-                Text("📍", style = MaterialTheme.typography.headlineMedium)
             }
-
-            Spacer(Modifier.height(12.dp))
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MetricCard(if (arabic) "الإجمالي" else "Total", totalPlaces.toString(), "📌", Modifier.weight(1f))
-                MetricCard(if (arabic) "مطابقة البحث" else "Search Match", filteredCount.toString(), "🔎", Modifier.weight(1f))
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            Button(
-                onClick = onOpenSavedLocations,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp)
-            ) {
-                Text(if (arabic) "فتح المواقع المحفوظة" else "Open Saved Locations")
-            }
-        }
-    }
-}
-
-@Composable
-fun SavedLocationsHeader(
-    arabic: Boolean,
-    search: String,
-    onSearchChange: (String) -> Unit,
-    onAdd: () -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp)
-        ) {
+            Spacer(Modifier.weight(1f))
             Text(
-                if (arabic) "المواقع المحفوظة" else "Saved Locations",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.ExtraBold,
-                modifier = Modifier.fillMaxWidth(),
-                textAlign = TextAlign.Center
+                "ShareAdd", color = colors.onSurface,
+                style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold
             )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                if (arabic)
-                    "إدارة كل العناوين، البحث، الفلترة، المشاركة، والتعديل."
-                else
-                    "Manage all saved places, search, filter, share, and edit.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth()
+            Spacer(Modifier.width(10.dp))
+            Image(
+                painterResource(R.drawable.ic_shareadd_logo),
+                contentDescription = null,
+                modifier = Modifier.size(45.dp).clip(RoundedCornerShape(14.dp))
             )
-            Spacer(Modifier.height(12.dp))
-            OutlinedTextField(
-                value = search,
-                onValueChange = onSearchChange,
-                label = { Text(if (arabic) "بحث داخل المواقع" else "Search Locations") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true
-            )
-            Spacer(Modifier.height(10.dp))
-            Button(
-                onClick = onAdd,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp)
-            ) {
-                Text(if (arabic) "+ إضافة موقع" else "+ Add Location")
-            }
         }
-    }
-}
-
-@Composable
-fun HeroHeaderCard(arabic: Boolean, totalPlaces: Int) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .shadow(20.dp, RoundedCornerShape(36.dp)),
-        shape = RoundedCornerShape(36.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
-                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f),
-                            MaterialTheme.colorScheme.surface
-                        )
-                    )
-                )
-                .padding(horizontal = 22.dp, vertical = 24.dp)
+        Spacer(Modifier.height(10.dp))
+        Row(
+            Modifier.fillMaxWidth().selectableGroup()
+                .background(colors.surface.copy(alpha = 0.67f), RoundedCornerShape(18.dp))
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                BrandLogo(size = 104)
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    "ShareAdd",
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.ExtraBold,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    if (arabic) "احفظ أماكنك، نظمها، وشاركها بسهولة" else "Save. Organize. Share places beautifully.",
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f),
-                    textAlign = TextAlign.Center,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(16.dp))
-                Surface(
-                    shape = RoundedCornerShape(50.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+            destinations.forEach { (page, label) ->
+                val selected = currentPage == page
+                val itemShape = RoundedCornerShape(15.dp)
+                Box(
+                    Modifier.weight(1f).heightIn(min = 48.dp).clip(itemShape)
+                        .background(if (selected) colors.primary.copy(alpha = 0.19f) else Color.Transparent)
+                        .border(1.dp, if (selected) colors.primary.copy(alpha = 0.37f) else Color.Transparent, itemShape)
+                        .selectable(selected = selected, role = Role.Tab, onClick = { onNavigate(page) })
+                        .padding(horizontal = 4.dp, vertical = 7.dp),
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = if (arabic) "العناوين المحفوظة: $totalPlaces" else "Saved places: $totalPlaces",
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold
+                        label, textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (selected) colors.primary else colors.onSurface,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                     )
                 }
             }
         }
     }
+}
+
+@Composable
+private fun SearchOutline(color: Color) {
+    Canvas(Modifier.size(20.dp)) {
+        val center = Offset(size.width * 0.42f, size.height * 0.42f)
+        drawCircle(color, size.width * 0.26f, center, style = Stroke(1.8.dp.toPx()))
+        drawLine(color, Offset(size.width * 0.61f, size.height * 0.61f),
+            Offset(size.width * 0.86f, size.height * 0.86f), 1.8.dp.toPx(), StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun BulkPlaceShareDialog(
+    arabic: Boolean,
+    places: List<Place>,
+    selectedIds: List<String>,
+    onSelectionChange: (List<String>) -> Unit,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    var preview by rememberSaveable { mutableStateOf(false) }
+    val selected = places.filter { it.id in selectedIds }
+    val title = if (arabic) "الأماكن المحددة" else "Selected places"
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(if (preview) (if (arabic) "معاينة المشاركة" else "Share preview") else title) },
+        text = {
+            if (preview) {
+                Text(
+                    placesListText(selected, arabic, title),
+                    Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())
+                )
+            } else {
+                LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                    item {
+                        TextButton(onClick = { onSelectionChange(places.map { it.id }) }) {
+                            Text(if (arabic) "تحديد كل النتائج" else "Select all results")
+                        }
+                    }
+                    items(places, key = { it.id }) { place ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            val checked = place.id in selectedIds
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = {
+                                    onSelectionChange(if (it) selectedIds + place.id else selectedIds - place.id)
+                                },
+                                modifier = Modifier.semantics { contentDescription = place.placeName }
+                            )
+                            Text(place.placeName)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(enabled = selected.isNotEmpty(), onClick = {
+                if (preview) sharePlacesList(context, selected, arabic, title) else preview = true
+            }) {
+                Text(if (preview) (if (arabic) "مشاركة" else "Share") else (if (arabic) "معاينة" else "Preview"))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { if (preview) preview = false else onClose() }) {
+                Text(if (preview) (if (arabic) "رجوع" else "Back") else (if (arabic) "إلغاء" else "Cancel"))
+            }
+        }
+    )
 }
 
 @Composable
 fun StatisticsCard(
     arabic: Boolean,
     places: List<Place>,
-    categories: List<Category>
+    categories: List<Category>,
+    onMetric: (String) -> Unit
 ) {
     val total = places.size
     val favorites = places.count { it.favorite }
@@ -2304,13 +2382,13 @@ fun StatisticsCard(
             }
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MetricCard(if (arabic) "الكل" else "All", total.toString(), "📍", Modifier.weight(1f))
-                MetricCard(if (arabic) "مفضلة" else "Favorites", favorites.toString(), "❤️", Modifier.weight(1f))
+                MetricCard(if (arabic) "الكل" else "All", total.toString(), "📍", Modifier.weight(1f)) { onMetric("all") }
+                MetricCard(if (arabic) "مفضلة" else "Favorites", favorites.toString(), "❤️", Modifier.weight(1f)) { onMetric("favorites") }
             }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MetricCard(if (arabic) "مثبتة" else "Pinned", pinned.toString(), "📌", Modifier.weight(1f))
-                MetricCard(if (arabic) "5 نجوم" else "5 Stars", topRated.toString(), "⭐", Modifier.weight(1f))
+                MetricCard(if (arabic) "مثبتة" else "Pinned", pinned.toString(), "📌", Modifier.weight(1f)) { onMetric("pinned") }
+                MetricCard(if (arabic) "5 نجوم" else "5 Stars", topRated.toString(), "⭐", Modifier.weight(1f)) { onMetric("rated") }
             }
             Spacer(Modifier.height(18.dp))
             if (total == 0) {
@@ -2339,8 +2417,8 @@ fun StatisticsCard(
 }
 
 @Composable
-fun MetricCard(title: String, value: String, emoji: String, modifier: Modifier = Modifier) {
-    Surface(modifier = modifier, shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.background.copy(alpha = 0.55f)) {
+private fun MetricCard(title: String, value: String, emoji: String, modifier: Modifier, onClick: () -> Unit) {
+    Surface(onClick = onClick, modifier = modifier.heightIn(min = 48.dp), shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.background.copy(alpha = 0.55f)) {
         Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(emoji, style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.width(10.dp))
@@ -2409,11 +2487,14 @@ fun DonutChart(arabic: Boolean, total: Int, data: List<Pair<Category, Int>>, mod
 fun CategoryLegend(arabic: Boolean, total: Int, data: List<Pair<Category, Int>>) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         data.take(5).forEachIndexed { index, item ->
-            val percent = ((item.second.toFloat() / total.toFloat()) * 100f).toInt()
+            val locale = if (arabic) java.util.Locale.forLanguageTag("ar-u-nu-latn") else java.util.Locale.ENGLISH
+            val percent = java.text.NumberFormat.getPercentInstance(locale).apply {
+                maximumFractionDigits = 1
+            }.format(item.second.toDouble() / total)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(modifier = Modifier.size(12.dp).background(chartColor(index), CircleShape))
                 Spacer(Modifier.width(8.dp))
-                Text("${categoryName(item.first, arabic)}  $percent%", fontWeight = FontWeight.SemiBold)
+                Text("${categoryName(item.first, arabic)}  $percent", fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -2552,102 +2633,6 @@ fun FilterAndSortSection(
 }
 
 @Composable
-fun TopQuickControls(
-    arabic: Boolean,
-    darkMode: Boolean,
-    onMenu: () -> Unit,
-    onToggleArabic: () -> Unit,
-    onToggleDark: () -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Surface(
-            modifier = Modifier
-                .height(58.dp)
-                .width(86.dp),
-            shape = RoundedCornerShape(50.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f),
-            tonalElevation = 6.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
-        ) {
-            TextButton(
-                onClick = onMenu,
-                shape = RoundedCornerShape(50.dp),
-                contentPadding = PaddingValues(0.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                Text(
-                    "☰",
-                    modifier = Modifier.semantics { contentDescription = if (arabic) "فتح القائمة" else "Open menu" },
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-
-        Surface(
-            modifier = Modifier.height(58.dp),
-            shape = RoundedCornerShape(50.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f),
-            tonalElevation = 6.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                TextButton(
-                    onClick = onToggleArabic,
-                    shape = RoundedCornerShape(50.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                ) {
-                    Text(
-                        text = if (arabic) "عربي" else "EN",
-                        modifier = Modifier.semantics {
-                            contentDescription = if (arabic) "اللغة العربية، اضغط للتبديل إلى الإنجليزية" else "English, tap to switch to Arabic"
-                        },
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .height(28.dp)
-                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.26f))
-                )
-
-                TextButton(
-                    onClick = onToggleDark,
-                    shape = RoundedCornerShape(50.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                ) {
-                    Text(
-                        text = if (darkMode) "☀️" else "🌙",
-                        modifier = Modifier.semantics {
-                            contentDescription = if (darkMode)
-                                if (arabic) "التبديل إلى الوضع الفاتح" else "Switch to light mode"
-                            else
-                                if (arabic) "التبديل إلى الوضع الداكن" else "Switch to dark mode"
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun EmptyAddressesCard(arabic: Boolean) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -2677,9 +2662,9 @@ fun EmptyAddressesCard(arabic: Boolean) {
 
             Text(
                 text = if (arabic)
-                    "اضغط + إضافة عنوان أو شارك موقعًا من Google Maps إلى ShareAdd."
+                    "اضغط «إضافة مكان» أو شارك موقعًا من Google Maps إلى ShareAdd."
                 else
-                    "Tap + Add Address or share a location from Google Maps to ShareAdd.",
+                    "Tap Add place or share a location from Google Maps to ShareAdd.",
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
@@ -2701,11 +2686,17 @@ fun DrawerContent(
     onAbout: () -> Unit,
     onExport: () -> Unit,
     onImport: () -> Unit,
+    darkMode: Boolean,
+    onToggleArabic: () -> Unit,
+    onToggleDark: () -> Unit,
+    relockAfterBackground: Boolean,
+    onToggleRelock: () -> Unit,
     onLock: () -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxHeight()
+            .verticalScroll(rememberScrollState())
             .padding(18.dp)
     ) {
         Card(
@@ -2810,9 +2801,24 @@ fun DrawerContent(
                 .padding(horizontal = 8.dp, vertical = 4.dp)
         )
 
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(12.dp))
 
         DrawerButton(if (arabic) "ℹ️ عن ShareAdd" else "ℹ️ About ShareAdd", onAbout)
+        DrawerButton(if (arabic) "English" else "العربية", onToggleArabic)
+        DrawerButton(
+            if (darkMode) (if (arabic) "الوضع الفاتح" else "Light theme")
+            else (if (arabic) "الوضع الداكن" else "Dark theme"),
+            onToggleDark
+        )
+        DrawerButton(
+            text = when {
+                arabic && relockAfterBackground -> "إعادة القفل بعد دقيقتين: مفعّلة"
+                arabic -> "إعادة القفل بعد دقيقتين: متوقفة"
+                relockAfterBackground -> "Relock after two minutes: on"
+                else -> "Relock after two minutes: off"
+            },
+            onClick = onToggleRelock
+        )
         DrawerButton(if (arabic) "🔒 قفل التطبيق" else "🔒 Lock App", onLock)
 
         Spacer(Modifier.height(12.dp))
@@ -3021,6 +3027,7 @@ fun AddPlaceDialog(
     category: Category,
     images: List<String>,
     editing: Boolean,
+    attemptedSave: Boolean,
     onPlaceNameChange: (String) -> Unit,
     onTitleChange: (String) -> Unit,
     onUrlChange: (String) -> Unit,
@@ -3037,6 +3044,7 @@ fun AddPlaceDialog(
     onDismissRequest: () -> Unit,
     onSave: () -> Unit
 ) {
+    var showExtras by rememberSaveable { mutableStateOf(editing) }
     AlertDialog(
         onDismissRequest = onDismissRequest,
         title = {
@@ -3053,7 +3061,11 @@ fun AddPlaceDialog(
                     OutlinedTextField(
                         value = placeName,
                         onValueChange = onPlaceNameChange,
-                        label = { Text(if (arabic) "اسم العنوان: البيت 🏠 / المكتب 🏢" else "Address Name: Home 🏠 / Office 🏢") },
+                        label = { Text(if (arabic) "اسم المكان *" else "Place name *") },
+                        isError = attemptedSave && placeName.isBlank(),
+                        supportingText = if (attemptedSave && placeName.isBlank()) {
+                            { Text(if (arabic) "أدخل اسم المكان" else "Enter a place name") }
+                        } else null,
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true
                     )
@@ -3063,7 +3075,11 @@ fun AddPlaceDialog(
                     OutlinedTextField(
                         value = title,
                         onValueChange = onTitleChange,
-                        label = { Text(if (arabic) "العنوان المختصر 😊" else "Short Address 😊") },
+                        label = { Text(if (arabic) "العنوان المختصر *" else "Short address *") },
+                        isError = attemptedSave && title.isBlank(),
+                        supportingText = if (attemptedSave && title.isBlank()) {
+                            { Text(if (arabic) "أدخل العنوان المختصر" else "Enter a short address") }
+                        } else null,
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true
                     )
@@ -3073,12 +3089,26 @@ fun AddPlaceDialog(
                     OutlinedTextField(
                         value = url,
                         onValueChange = onUrlChange,
-                        label = { Text(if (arabic) "رابط Google Maps" else "Google Maps Link") },
+                        label = { Text(if (arabic) "رابط الخريطة *" else "Map link *") },
+                        isError = attemptedSave && normalizeMapUrl(url) == null,
+                        supportingText = if (attemptedSave && normalizeMapUrl(url) == null) {
+                            { Text(if (arabic) "أدخل رابط خريطة صالحًا" else "Enter a valid map link") }
+                        } else null,
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        textStyle = LocalTextStyle.current.copy(textDirection = androidx.compose.ui.text.style.TextDirection.Ltr)
                     )
 
+                    TextButton(onClick = { showExtras = !showExtras }) {
+                        Text(if (showExtras) {
+                            if (arabic) "إخفاء التفاصيل الإضافية" else "Hide optional details"
+                        } else {
+                            if (arabic) "تفاصيل إضافية" else "Optional details"
+                        })
+                    }
+                }
+                if (showExtras) item {
                     Spacer(Modifier.height(8.dp))
 
                     OutlinedTextField(
@@ -3103,21 +3133,21 @@ fun AddPlaceDialog(
 
                     Text(if (arabic) "التقييم" else "Rating")
 
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item {
-                            FilterChip(
-                                selected = rating == 0,
-                                onClick = { onRatingChange(0) },
-                                label = { Text(if (arabic) "بدون" else "None") }
-                            )
-                        }
-
-                        items(listOf(1, 2, 3, 4, 5)) { star ->
-                            FilterChip(
-                                selected = rating == star,
-                                onClick = { onRatingChange(star) },
-                                label = { Text("⭐".repeat(star)) }
-                            )
+                    (0..5).chunked(3).forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            row.forEach { star ->
+                                val label = if (star == 0) {
+                                    if (arabic) "بدون" else "None"
+                                } else "$star / 5"
+                                FilterChip(
+                                    selected = rating == star,
+                                    onClick = { onRatingChange(star) },
+                                    label = { Text(label) },
+                                    modifier = Modifier.semantics {
+                                        contentDescription = if (arabic) "التقييم: $label" else "Rating: $label"
+                                    }
+                                )
+                            }
                         }
                     }
 
@@ -3751,7 +3781,9 @@ fun CategoryManagerDialog(
 
                                     OutlinedButton(
                                         onClick = { onDelete(item) },
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1f).semantics {
+                                            contentDescription = (if (arabic) "حذف تصنيف " else "Delete category ") + categoryName(item, arabic)
+                                        }
                                     ) {
                                         Text(if (arabic) "حذف" else "Delete")
                                     }
@@ -4251,7 +4283,7 @@ fun hasPin(context: Context): Boolean {
 fun savePin(context: Context, pin: String) {
     context.getSharedPreferences("shareadd_security", Context.MODE_PRIVATE)
         .edit()
-        .putString("pin_hash", sha256(pin))
+        .putString("pin_hash", encodePin(pin))
         .apply()
 }
 
@@ -4265,7 +4297,37 @@ fun clearPin(context: Context) {
 fun checkPin(context: Context, pin: String): Boolean {
     val saved = context.getSharedPreferences("shareadd_security", Context.MODE_PRIVATE)
         .getString("pin_hash", "")
-    return saved == sha256(pin)
+    if (saved.isNullOrEmpty()) return false
+    if (!saved.startsWith("v2:")) {
+        val valid = MessageDigest.isEqual(saved.toByteArray(), sha256(pin).toByteArray())
+        if (valid) savePin(context, pin)
+        return valid
+    }
+    val parts = saved.split(':')
+    if (parts.size != 3) return false
+    return try {
+        val decoder = java.util.Base64.getDecoder()
+        val salt = decoder.decode(parts[1])
+        val expected = decoder.decode(parts[2])
+        salt.size == 16 && expected.size == 32 && MessageDigest.isEqual(expected, derivePin(pin, salt))
+    } catch (_: IllegalArgumentException) {
+        false
+    }
+}
+
+private fun encodePin(pin: String): String {
+    val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+    val encoder = java.util.Base64.getEncoder()
+    return "v2:" + encoder.encodeToString(salt) + ":" + encoder.encodeToString(derivePin(pin, salt))
+}
+
+private fun derivePin(pin: String, salt: ByteArray): ByteArray {
+    val spec = javax.crypto.spec.PBEKeySpec(pin.toCharArray(), salt, 210_000, 256)
+    return try {
+        javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+    } finally {
+        spec.clearPassword()
+    }
 }
 
 fun sha256(text: String): String {
@@ -4462,7 +4524,9 @@ fun parsePlacesStrict(text: String): List<Place>? {
 
 
 fun placeImportKey(place: Place): String {
-    val cleanUrl = place.url.trim().lowercase()
+    val cleanUrl = place.url.trim().replace(
+        Regex("""^(https?://[^/?#]+)""", RegexOption.IGNORE_CASE)
+    ) { it.value.lowercase(java.util.Locale.ROOT) }
     if (cleanUrl.isNotBlank()) return "url:$cleanUrl"
 
     val name = place.placeName.ifBlank { place.title }.trim().lowercase()
@@ -4474,29 +4538,32 @@ fun getShareAddImagesDir(context: Context): File {
     return File(context.filesDir, "shareadd_images").apply { mkdirs() }
 }
 
+private const val MAX_PICKED_IMAGE_BYTES = 32L * 1024 * 1024
+
 fun copyImageToPrivateStorage(context: Context, uri: Uri): String? {
-    return try {
-        val mimeType = context.contentResolver.getType(uri).orEmpty()
-        val extension = when {
-            mimeType.contains("png") -> "png"
-            mimeType.contains("webp") -> "webp"
-            else -> "jpg"
-        }
-
-        val imageFile = File(
-            getShareAddImagesDir(context),
-            "shareadd_${System.currentTimeMillis()}_${UUID.randomUUID()}.$extension"
-        )
-
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            imageFile.outputStream().use { output ->
-                input.copyTo(output)
+    val imageFile = File(getShareAddImagesDir(context), "shareadd_" + UUID.randomUUID() + ".part")
+    try {
+        val input = context.contentResolver.openInputStream(uri) ?: return null
+        input.use {
+            imageFile.outputStream().buffered().use { output ->
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                var total = 0L
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    if (total > MAX_PICKED_IMAGE_BYTES) return null
+                    output.write(buffer, 0, count)
+                }
             }
-        } ?: return null
-
-        imageFile.absolutePath
+        }
+        val extension = validateStagedImage(imageFile) ?: return null
+        val destination = File(imageFile.parentFile, imageFile.nameWithoutExtension + "." + extension)
+        return if (imageFile.renameTo(destination)) destination.absolutePath else null
     } catch (_: Exception) {
-        null
+        return null
+    } finally {
+        if (imageFile.exists()) imageFile.delete()
     }
 }
 
@@ -4617,7 +4684,9 @@ fun appVersionName(context: Context): String = try {
 }
 
 fun appVersionCode(context: Context): Long = try {
-    context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
+    androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(
+        context.packageManager.getPackageInfo(context.packageName, 0)
+    )
 } catch (_: Exception) {
     0L
 }

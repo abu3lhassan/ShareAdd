@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/abu3lhassan/ShareAdd/releases/latest">Download</a>
+  <a href="Download/ShareAdd.apk">Download</a>
   &nbsp;·&nbsp;
   <a href="#features">Features</a>
   &nbsp;·&nbsp;
@@ -72,9 +72,9 @@ It was designed and built by one developer as an independent project, with a ful
 
 ## Install
 
-1. Download the latest APK from the [Releases](https://github.com/abu3lhassan/ShareAdd/releases/latest) page.
+1. Download [ShareAdd.apk](Download/ShareAdd.apk) from the Download folder.
 2. Open it on your Android phone and allow installation from your browser or file manager when Android asks.
-3. To confirm the file, compare its SHA-256 checksum with the one in the release notes.
+3. The SHA-256 checksum of ShareAdd.apk is `3955a7afebc9434fff2fd6badce483b0e82864cabc21902fc82578a56c269224`.
 
 The APK is signed with the developer's release key. Its certificate fingerprint is:
 
@@ -108,7 +108,7 @@ docs/     screenshots, and the development history notes
 
 ## Status
 
-Version 1.2.1. A personal project, developed independently of my professional work.
+Version 1.3.0. A personal project, developed independently of my professional work.
 
 ## Author
 

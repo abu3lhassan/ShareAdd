@@ -16,13 +16,22 @@ android {
         applicationId = "com.example.shareadd"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.2.1"
+        versionCode = 5
+        versionName = "1.3.0"
+
+        manifestPlaceholders["appLabel"] = "ShareAdd"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
+        debug {
+            versionNameSuffix = "-preview"
+            if (providers.gradleProperty("shareaddSideBySide").orNull == "true") {
+                applicationIdSuffix = ".preview"
+                manifestPlaceholders["appLabel"] = "ShareAdd Preview"
+            }
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(

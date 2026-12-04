@@ -16,6 +16,8 @@ import com.example.shareadd.placeImportKey
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.File
+import java.io.FilterInputStream
+import java.io.FilterOutputStream
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.OutputStream
@@ -30,6 +32,7 @@ const val BACKUP_VERSION = 2
 
 /** 48 KiB of image bytes per base64 chunk (multiple of 3, so chunks decode independently). */
 private const val CHUNK_BYTES = 48 * 1024
+private const val MAX_BACKUP_BYTES = 1024L * 1024 * 1024
 
 data class BackupSettings(val arabic: Boolean, val darkMode: Boolean)
 
@@ -66,11 +69,36 @@ fun writeBackupV2(
     onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     checkCancelled: () -> Unit = {}
 ): ExportStats {
-    val writer = BufferedWriter(OutputStreamWriter(out, Charsets.UTF_8), 64 * 1024)
+    val boundedOutput = object : FilterOutputStream(out) {
+        private var remaining = MAX_BACKUP_BYTES
+
+        override fun write(value: Int) {
+            reserve(1)
+            out.write(value)
+        }
+
+        override fun write(bytes: ByteArray, offset: Int, length: Int) {
+            reserve(length)
+            out.write(bytes, offset, length)
+        }
+
+        private fun reserve(length: Int) {
+            remaining -= length
+            if (remaining < 0) throw BackupException(BackupProblem.TOO_LARGE, "backup exceeds 1 GiB")
+        }
+    }
+    val writer = BufferedWriter(OutputStreamWriter(boundedOutput, Charsets.UTF_8), 64 * 1024)
     val json = JsonOut(writer)
     var written = 0
     var missing = 0
-    val totalImages = snapshot.places.sumOf { it.images.size }
+    val savedPlaceIds = snapshot.places.mapTo(HashSet()) { it.id }
+    val detachedPhotos = snapshot.events.asSequence()
+        .filter { it.placeId !in savedPlaceIds }
+        .map { it.invitationPhoto.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .toList()
+    val totalImages = snapshot.places.sumOf { it.images.size } + detachedPhotos.size
     var processed = 0
 
     json.beginObject()
@@ -114,6 +142,16 @@ fun writeBackupV2(
         json.endObject()
     }
     json.endArray()
+    if (detachedPhotos.isNotEmpty()) {
+        // An optional v2 section keeps backups with the normal places/event structure readable by older versions.
+        json.name("eventPhotos").beginArray()
+        for (ref in detachedPhotos) {
+            checkCancelled()
+            if (writeImage(json, ref, openImage, checkCancelled, backupReference = ref)) written++ else missing++
+            onProgress(++processed, totalImages)
+        }
+        json.endArray()
+    }
     json.endObject()
     writer.flush()
 
@@ -137,7 +175,13 @@ private fun writePlaceFields(json: JsonOut, p: Place) {
 }
 
 /** Streams one image as base64 chunks; returns false (and writes nothing) when it cannot be opened or is not an image. */
-private fun writeImage(json: JsonOut, ref: String, openImage: (String) -> InputStream?, checkCancelled: () -> Unit): Boolean {
+private fun writeImage(
+    json: JsonOut,
+    ref: String,
+    openImage: (String) -> InputStream?,
+    checkCancelled: () -> Unit,
+    backupReference: String? = null
+): Boolean {
     val input = try { openImage(ref) } catch (_: Exception) { null } ?: return false
     input.use { stream ->
         val first = ByteArray(CHUNK_BYTES)
@@ -151,6 +195,7 @@ private fun writeImage(json: JsonOut, ref: String, openImage: (String) -> InputS
 
         json.beginObject()
         json.field("name", File(ref).name.ifBlank { "image" })
+        backupReference?.let { json.field("reference", it) }
         json.field("type", type)
         json.name("data").beginArray()
         var chunk = first
@@ -183,14 +228,19 @@ private fun readFully(input: InputStream, buf: ByteArray): Int {
 
 // ======================================================================= import: validate + stage
 
-enum class BackupProblem { NOT_A_BACKUP, UNSUPPORTED_VERSION, DAMAGED, IMAGE_CHECK_FAILED, EMPTY }
+enum class BackupProblem { NOT_A_BACKUP, UNSUPPORTED_VERSION, DAMAGED, IMAGE_CHECK_FAILED, EMPTY, TOO_LARGE }
 
 class BackupException(val problem: BackupProblem, message: String, val version: Int = 0) : Exception(message)
 
 sealed class StagedImage {
     /** image bytes decoded and validated into the staging folder */
     /** [originalName] = the file name the image had on the exporting device (used only to match event photo preferences) */
-    data class Embedded(val file: File, val extension: String, val originalName: String = "") : StagedImage()
+    data class Embedded(
+        val file: File,
+        val extension: String,
+        val originalName: String = "",
+        val backupReference: String = ""
+    ) : StagedImage()
     /** legacy reference (content://) kept as it was, without image bytes */
     data class LegacyRef(val ref: String) : StagedImage()
 }
@@ -213,7 +263,8 @@ data class StagedBackup(
     val events: List<ShareEvent>?,
     val templates: List<InvitationTemplate>?,
     val stats: StageStats,
-    val stagingDir: File
+    val stagingDir: File,
+    val eventPhotos: Map<String, StagedImage.Embedded> = emptyMap()
 )
 
 /**
@@ -233,7 +284,29 @@ fun stageBackup(
     checkCancelled: () -> Unit = {}
 ): StagedBackup {
     stagingDir.mkdirs()
-    val reader = PushbackReader(BufferedReader(InputStreamReader(input, Charsets.UTF_8), 64 * 1024), 1)
+    val boundedInput = object : FilterInputStream(input) {
+        private var remaining = MAX_BACKUP_BYTES
+
+        override fun read(): Int {
+            checkCancelled()
+            val value = super.read()
+            if (value >= 0) count(1)
+            return value
+        }
+
+        override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+            checkCancelled()
+            val read = super.read(bytes, offset, length)
+            if (read > 0) count(read)
+            return read
+        }
+
+        private fun count(read: Int) {
+            remaining -= read
+            if (remaining < 0) throw BackupException(BackupProblem.TOO_LARGE, "backup exceeds 1 GiB")
+        }
+    }
+    val reader = PushbackReader(BufferedReader(InputStreamReader(boundedInput, Charsets.UTF_8), 64 * 1024), 1)
     var first: Int
     do { first = reader.read() } while (first == ' '.code || first == '\n'.code || first == '\r'.code || first == '\t'.code || first == 0xFEFF)
     if (first == -1) throw BackupException(BackupProblem.EMPTY, "empty file")
@@ -290,6 +363,7 @@ private fun stageV2(json: JsonIn, ctx: StageContext): StagedBackup {
     var settings: BackupSettings? = null
     var events: MutableList<ShareEvent>? = null
     var templates: MutableList<InvitationTemplate>? = null
+    val eventPhotos = mutableMapOf<String, StagedImage.Embedded>()
 
     fun checkHeader() {
         if (format != null && format != BACKUP_FORMAT) throw BackupException(BackupProblem.NOT_A_BACKUP, "not a ShareAdd backup")
@@ -320,6 +394,18 @@ private fun stageV2(json: JsonIn, ctx: StageContext): StagedBackup {
                 while (json.hasNext()) templates.add(readTemplate(json))
                 json.endArray()
             }
+            "eventPhotos" -> {
+                checkHeader()
+                if (format == null || version < 0) throw BackupException(BackupProblem.NOT_A_BACKUP, "missing format header")
+                json.beginArray()
+                while (json.hasNext()) {
+                    readV2Image(json, ctx)?.let { image ->
+                        val ref = image.backupReference
+                        if (ref.isNotBlank()) eventPhotos.putIfAbsent(ref, image)
+                    }
+                }
+                json.endArray()
+            }
             "places" -> {
                 checkHeader()
                 if (format == null || version < 0) throw BackupException(BackupProblem.NOT_A_BACKUP, "missing format header")
@@ -336,7 +422,8 @@ private fun stageV2(json: JsonIn, ctx: StageContext): StagedBackup {
     if (format != BACKUP_FORMAT || version < 0) throw BackupException(BackupProblem.NOT_A_BACKUP, "missing format header")
     checkHeader()
     if (version < 2) throw BackupException(BackupProblem.UNSUPPORTED_VERSION, "unsupported version $version", version)
-    return StagedBackup(version, places ?: mutableListOf(), categories, settings, events, templates, ctx.stats(), ctx.dir)
+    val requiredPlaces = places ?: throw BackupException(BackupProblem.DAMAGED, "missing places section")
+    return StagedBackup(version, requiredPlaces, categories, settings, events, templates, ctx.stats(), ctx.dir, eventPhotos)
 }
 
 private fun readSettings(json: JsonIn): BackupSettings {
@@ -466,7 +553,7 @@ private fun readV1Image(json: JsonIn, ctx: StageContext): StagedImage? {
 }
 
 /** v2 image entry: {"name","type","data":[chunks],"size","sha256"} — the hash and size must match. */
-private fun readV2Image(json: JsonIn, ctx: StageContext): StagedImage? {
+private fun readV2Image(json: JsonIn, ctx: StageContext): StagedImage.Embedded? {
     val file = ctx.newStagingFile()
     val digest = MessageDigest.getInstance("SHA-256")
     var size = 0L
@@ -474,6 +561,7 @@ private fun readV2Image(json: JsonIn, ctx: StageContext): StagedImage? {
     var expectedSize = -1L
     var hasData = false
     var originalName = ""
+    var backupReference = ""
     val decoder = Base64.getDecoder()
 
     json.beginObject()
@@ -494,6 +582,7 @@ private fun readV2Image(json: JsonIn, ctx: StageContext): StagedImage? {
                 }
                 "sha256" -> expectedSha = json.nextScalarAsText().lowercase()
                 "name" -> originalName = json.nextScalarAsText()
+                "reference" -> backupReference = json.nextScalarAsText()
                 "size" -> expectedSize = json.nextLong()
                 else -> json.skipValue()
             }
@@ -507,10 +596,10 @@ private fun readV2Image(json: JsonIn, ctx: StageContext): StagedImage? {
         file.delete()
         throw BackupException(BackupProblem.IMAGE_CHECK_FAILED, "image data does not match its checksum")
     }
-    return finishStagedFile(file, ctx, originalName)
+    return finishStagedFile(file, ctx, originalName)?.copy(backupReference = backupReference)
 }
 
-private fun finishStagedFile(file: File, ctx: StageContext, originalName: String): StagedImage? {
+private fun finishStagedFile(file: File, ctx: StageContext, originalName: String): StagedImage.Embedded? {
     val ext = ctx.validateImage(file)
     if (ext == null) {
         file.delete()
@@ -558,7 +647,7 @@ data class ImportPlan(
     val placesAdded: Int,
     val placesSkipped: Int,
     val placesRemoved: Int,
-    /** staged image file -> final absolute path inside the private image store (only images of added places) */
+    /** staged image file -> final absolute path, for images used by the restored places or events */
     val imagesToCommit: List<Pair<File, String>>,
     val legacyRefsAdded: Int,
     val placeIdsChanged: Int,
@@ -609,6 +698,9 @@ fun planImport(
     originalIds.forEachIndexed { i, original -> if (original.isNotEmpty() && original !in fileIdToAssigned) fileIdToAssigned[original] = fileAssigned[i].id }
 
     var imageSeq = 0
+    fun imageTarget(extension: String): String =
+        File(imagesDir, "shareadd_restore_${now}_${++imageSeq}_${UUID.randomUUID()}.$extension").absolutePath
+
     // final place id -> (image file name on the exporting device -> image reference after import), for event photos
     val imageNamesByPlace = HashMap<String, Map<String, String>>()
     fun materialize(index: Int, place: Place): Pair<Place, List<Pair<File, String>>> {
@@ -617,7 +709,7 @@ fun planImport(
         val refs = staged.places[index].images.map { img ->
             when (img) {
                 is StagedImage.Embedded -> {
-                    val target = File(imagesDir, "shareadd_restore_${now}_${++imageSeq}_${UUID.randomUUID()}.${img.extension}").absolutePath
+                    val target = imageTarget(img.extension)
                     commits.add(img.file to target)
                     if (img.originalName.isNotBlank()) names.putIfAbsent(img.originalName, target)
                     target
@@ -711,32 +803,63 @@ fun planImport(
     var eventsAdded = 0
     var eventsSkipped = 0
     var relinked = 0
-    val finalEvents: List<ShareEvent>? = staged.events?.let { fileEvents ->
-        val remapped = fileEvents.map { e ->
-            val target = remapPlace(e.placeId)
-            if (target != e.placeId) relinked++
-            e.copy(placeId = target, invitationPhoto = remapPhoto(target, e.invitationPhoto))
+    val restoredEventPhotos = mutableMapOf<String, String>()
+    val finalPlaceIds = finalPlaces.mapTo(HashSet()) { it.id }
+    fun restoreEvent(event: ShareEvent): ShareEvent {
+        var target = remapPlace(event.placeId)
+        val ref = event.invitationPhoto.trim()
+        val detached = if (event.placeId !in fileIdToAssigned) staged.eventPhotos[ref] else null
+        val photo = if (detached != null) {
+            // A detached event from the backup must not accidentally bind to an unrelated local place with that id.
+            if (target in finalPlaceIds) target = null
+            restoredEventPhotos.getOrPut(ref) {
+                imageTarget(detached.extension).also { commits.add(detached.file to it) }
+            }
+        } else {
+            remapPhoto(target, ref)
         }
+        if (target != event.placeId) relinked++
+        return event.copy(placeId = target, invitationPhoto = photo)
+    }
+
+    val finalEvents: List<ShareEvent>? = staged.events?.let { fileEvents ->
         when (mode) {
             ImportMode.REPLACE_ALL -> {
                 val seen = HashSet<String>()
-                remapped.map { e ->
+                fileEvents.map { source ->
                     eventsAdded++
-                    if (seen.add(e.id)) e else { var f = newEventIdFn(); while (!seen.add(f)) f = newEventIdFn(); e.copy(id = f) }
+                    val event = restoreEvent(source)
+                    if (seen.add(event.id)) event else {
+                        var fresh = newEventIdFn()
+                        while (!seen.add(fresh)) fresh = newEventIdFn()
+                        event.copy(id = fresh)
+                    }
                 }
             }
             ImportMode.SKIP_DUPLICATES -> {
                 val ids = current.events.map { it.id }.toHashSet()
                 val result = current.events.toMutableList()
-                remapped.forEach { e -> if (ids.add(e.id)) { result.add(e); eventsAdded++ } else eventsSkipped++ }
+                fileEvents.forEach { event ->
+                    if (ids.add(event.id)) {
+                        result.add(restoreEvent(event))
+                        eventsAdded++
+                    } else {
+                        eventsSkipped++
+                    }
+                }
                 result
             }
             ImportMode.MERGE_ALL -> {
                 val ids = current.events.map { it.id }.toHashSet()
                 val result = current.events.toMutableList()
-                remapped.forEach { e ->
+                fileEvents.forEach { source ->
                     eventsAdded++
-                    if (ids.add(e.id)) result.add(e) else { var f = newEventIdFn(); while (!ids.add(f)) f = newEventIdFn(); result.add(e.copy(id = f)) }
+                    val event = restoreEvent(source)
+                    if (ids.add(event.id)) result.add(event) else {
+                        var fresh = newEventIdFn()
+                        while (!ids.add(fresh)) fresh = newEventIdFn()
+                        result.add(event.copy(id = fresh))
+                    }
                 }
                 result
             }
