@@ -49,3 +49,11 @@ The side-by-side APK can be uninstalled without touching the published applicati
 - The release APK uses application ID com.example.shareadd, version code 5, and the same signing certificate as published 1.2.1.
 - Installed the signed 1.3.0 APK over official 1.2.1 on the disposable emulator. The installation timestamp stayed the same. Export comparisons preserved the test address, private note, image bytes, category, settings, invitation link and custom template.
 - Download/ShareAdd.apk is the exact APK tested. Its SHA-256 checksum is 3955a7afebc9434fff2fd6badce483b0e82864cabc21902fc82578a56c269224.
+
+
+## ShareAdd 1.3.1 release verification
+
+- Place and invitation sharing now open with a message preview, an edit action, and a single share button. Available photos are selected by default and can be excluded in the composer. Templates, notices, QR, and invitation date and time options are available on demand.
+- The Android 16.1 sharing tests covered photo selection by default, opting out, and handing the edited text to the place-sharing action. All 112 unit tests passed and release lint reported zero errors.
+- The signed release uses version code 6 and the 1.3.0 signing certificate. An in-place update over the official 1.3.0 APK kept the original installation timestamp. Exported place data, private notes, photos, settings, categories, linked invitation, and custom template matched before and after.
+- The numbered APK and unified download are byte-identical to the APK used for the upgrade test. SHA-256: `e25c0814ba2db67903558c2a587746420e8390cf73e932d18a0f8859e1a79325`.

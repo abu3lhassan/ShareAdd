@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
@@ -13,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -26,7 +30,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
@@ -71,6 +77,63 @@ fun savePlaceTemplateId(context: Context, id: String) {
     context.getSharedPreferences("shareadd_settings", Context.MODE_PRIVATE).edit().putString("placeTemplateId", id).apply()
 }
 
+@Composable
+internal fun ShareMessagePreview(
+    arabic: Boolean,
+    text: String,
+    editing: Boolean,
+    onToggleEditing: () -> Unit,
+    onTextChange: (String) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        TextButton(onClick = onToggleEditing) {
+            Text(if (editing) {
+                if (arabic) "تم التعديل" else "Done editing"
+            } else {
+                if (arabic) "تعديل النص" else "Edit text"
+            })
+        }
+        if (editing) {
+            OutlinedTextField(
+                value = text,
+                onValueChange = onTextChange,
+                label = { Text(if (arabic) "نص المشاركة" else "Share message") },
+                modifier = Modifier.fillMaxWidth(),
+                textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
+                minLines = 3,
+                maxLines = 6
+            )
+        } else {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
+            ) {
+                Text(
+                    text = text,
+                    modifier = Modifier.heightIn(max = 144.dp).verticalScroll(rememberScrollState()).padding(12.dp),
+                    style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SharePhotoToggle(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(value = checked, role = Role.Checkbox, onValueChange = onChange)
+            .padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Checkbox(checked = checked, onCheckedChange = null)
+        Text(label, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
 /**
  * Share dialog of a place: choose the template, add notices for this share, edit the final text; the text shown is
  * exactly the text shared or copied. Closing it changes nothing (not the place, not the template).
@@ -95,6 +158,10 @@ fun PlaceShareDialog(
     var editedBase by rememberSaveable(place.id) { mutableStateOf("") }
     var pendingTemplateId by rememberSaveable(place.id) { mutableStateOf<String?>(null) }
     var confirmRebuild by rememberSaveable(place.id) { mutableStateOf(false) }
+    var editing by rememberSaveable(place.id) { mutableStateOf(false) }
+    var showOptions by rememberSaveable(place.id) { mutableStateOf(false) }
+    var includePhotos by rememberSaveable(place.id) { mutableStateOf(true) }
+
 
     val template = choices.firstOrNull { it.id == templateId } ?: placeShareTemplate(customTemplates, arabic, null)
     val generated = placeShareText(place, arabic, template.body, notes)
@@ -117,71 +184,66 @@ fun PlaceShareDialog(
             )
         },
         text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("📍 ${place.placeName}", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                Text(if (arabic) "القالب" else "Template", style = MaterialTheme.typography.bodySmall)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(choices, key = { it.id }) { c ->
-                        FilterChip(selected = template.id == c.id, onClick = { chooseTemplate(c.id) }, label = { Text(c.name) })
-                    }
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(place.placeName, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                ShareMessagePreview(arabic, text, editing, { editing = !editing }) {
+                    if (editedText == null) editedBase = generated
+                    editedText = it
                 }
-                TextButton(onClick = onManageTemplates) { Text(if (arabic) "إدارة القوالب" else "Manage templates") }
-                OutlinedTextField(
-                    value = notes,
-                    onValueChange = { notes = it },
-                    label = { Text(if (arabic) "تنويه لهذه المشاركة (اختياري)" else "Notice for this share (optional)") },
-                    supportingText = {
-                        Text(if (arabic) "مثل وصف المدخل أو تعليمات الوصول؛ لا يُحفظ في المكان." else "E.g. the entrance or how to get there; not saved in the place.")
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
-                    minLines = 3
-                )
-                Text(if (arabic) "نص المشاركة" else "Share text", fontWeight = FontWeight.SemiBold)
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
-                ) {
-                    OutlinedTextField(
-                        value = text,
-                        onValueChange = {
-                            if (editedText == null) editedBase = generated
-                            editedText = it
-                        },
-                        modifier = Modifier.fillMaxWidth().padding(6.dp),
-                        textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
-                        minLines = 6
+                if (place.images.isNotEmpty()) {
+                    val label = if (arabic) "إرفاق الصور (" + place.images.size + ")" else "Include photos (" + place.images.size + ")"
+                    SharePhotoToggle(label, includePhotos) { includePhotos = it }
+                }
+                if (editStale) {
+                    Text(
+                        if (arabic) "تغيّر التنويه بعد تعديل النص. يمكنك تعديل النص مجددًا أو استعادة نص القالب."
+                        else "The notice changed after you edited the message. Edit the message again or restore the template text.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
                     )
                 }
-                Text(
-                    if (arabic) "يمكنك تعديل النص هنا لهذه المشاركة فقط؛ ما تراه هو ما سيُرسل." else "You can edit the text here for this share only; what you see is what is sent.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (editedText != null) {
-                    if (editStale) {
-                        Text(
-                            if (arabic) "عدّلت النص يدويًا ثم غيّرت التنويه؛ التنويه الجديد ليس في نصك. عدّله يدويًا أو أعد توليده (يستبدل تعديلاتك)."
-                            else "You edited the text, then changed the notice; the new notice is not in your text. Edit it, or rebuild it (replaces your edits).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    TextButton(onClick = { confirmRebuild = true }) { Text(if (arabic) "إعادة توليد النص (يستبدل تعديلاتك)" else "Rebuild the text (replaces your edits)") }
+                TextButton(onClick = { showOptions = !showOptions }) {
+                    Text(if (showOptions) {
+                        if (arabic) "إخفاء خيارات المشاركة" else "Hide share options"
+                    } else {
+                        if (arabic) "خيارات المشاركة" else "Share options"
+                    })
                 }
-                Button(onClick = { onShareText(text, template.id) }, modifier = Modifier.fillMaxWidth()) { Text(if (arabic) "مشاركة النص" else "Share text") }
-                OutlinedButton(onClick = { onCopyText(text, template.id) }, modifier = Modifier.fillMaxWidth()) { Text(if (arabic) "نسخ النص" else "Copy text") }
-                if (place.images.isNotEmpty()) {
-                    OutlinedButton(onClick = { onShareImages(text, template.id) }, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (arabic) "مشاركة مع الصور" else "Share with images")
+                if (showOptions) {
+                    Text(if (arabic) "القالب" else "Template", style = MaterialTheme.typography.bodySmall)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(choices, key = { it.id }) { c ->
+                            FilterChip(selected = template.id == c.id, onClick = { chooseTemplate(c.id) }, label = { Text(c.name) })
+                        }
                     }
+                    OutlinedTextField(
+                        value = notes,
+                        onValueChange = { notes = it },
+                        label = { Text(if (arabic) "تنويه لهذه المشاركة" else "Notice for this share") },
+                        modifier = Modifier.fillMaxWidth(),
+                        textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
+                        minLines = 2
+                    )
+                    if (editedText != null) {
+                        TextButton(onClick = { confirmRebuild = true }) {
+                            Text(if (arabic) "استعادة نص القالب" else "Restore template text")
+                        }
+                    }
+                    TextButton(onClick = { onCopyText(text, template.id) }) { Text(if (arabic) "نسخ النص" else "Copy text") }
+                    TextButton(onClick = onShowQr) { Text(if (arabic) "رمز QR للرابط" else "QR code for the link") }
+                    TextButton(onClick = onManageTemplates) { Text(if (arabic) "إدارة القوالب" else "Manage templates") }
                 }
-                OutlinedButton(onClick = onShowQr, modifier = Modifier.fillMaxWidth()) { Text(if (arabic) "رمز QR للرابط" else "QR Code for the Link") }
             }
         },
-        confirmButton = {},
+        confirmButton = {
+            Button(onClick = {
+                if (includePhotos && place.images.isNotEmpty()) onShareImages(text, template.id)
+                else onShareText(text, template.id)
+            }) { Text(if (arabic) "مشاركة" else "Share") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text(if (arabic) "إغلاق" else "Close") } }
     )
 

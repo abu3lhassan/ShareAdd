@@ -2131,9 +2131,6 @@ fun ShareAddScreen(
                                     onShareText = {
                                         shareOptionsPlace = place
                                     },
-                                    onShareImages = {
-                                        sharePlace(context, place, arabic, includeImages = true, text = placeText(place))
-                                    },
                                     onDetails = {
                                         detailsPlace = place
                                     },
@@ -4051,7 +4048,6 @@ fun PlaceCard(
     arabic: Boolean,
     onOpenExternal: () -> Unit,
     onShareText: () -> Unit,
-    onShareImages: () -> Unit,
     onDetails: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
@@ -4197,13 +4193,6 @@ fun PlaceCard(
                             onClick = {
                                 showMore = false
                                 onCopyLink()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (arabic) "مشاركة مع الصور" else "Share With Images") },
-                            onClick = {
-                                showMore = false
-                                onShareImages()
                             }
                         )
                         DropdownMenuItem(

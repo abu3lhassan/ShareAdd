@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="Download/ShareAdd-v1.3.0-release.apk">Download 1.3.0</a>
+  <a href="Download/ShareAdd-v1.3.1-release.apk">Download 1.3.1</a>
   &nbsp;·&nbsp;
   <a href="#features">Features</a>
   &nbsp;·&nbsp;
@@ -51,7 +51,7 @@ It was designed and built by one developer as an independent project, with a ful
 - QR codes for places and for event invitations
 
 **Sharing**
-- Share a place or an invitation as clean, ready-to-send text
+- Preview and edit place and invitation messages, with photo attachments enabled by default when available
 
 **Backup and restore**
 - Export a backup file to your phone, Downloads folder, or Google Drive through Android's own file picker
@@ -72,9 +72,9 @@ It was designed and built by one developer as an independent project, with a ful
 
 ## Install
 
-1. Download [ShareAdd-v1.3.0-release.apk](Download/ShareAdd-v1.3.0-release.apk) from the Download folder. The [unified link](Download/ShareAdd.apk) serves the same file.
+1. Download [ShareAdd-v1.3.1-release.apk](Download/ShareAdd-v1.3.1-release.apk) from the Download folder. The [unified link](Download/ShareAdd.apk) serves the same file.
 2. Open it on your Android phone and allow installation from your browser or file manager when Android asks.
-3. The SHA-256 checksum of both APK filenames is `3955a7afebc9434fff2fd6badce483b0e82864cabc21902fc82578a56c269224`.
+3. The SHA-256 checksum of both APK filenames is `e25c0814ba2db67903558c2a587746420e8390cf73e932d18a0f8859e1a79325`.
 
 The APK is signed with the developer's release key. Its certificate fingerprint is:
 
@@ -108,7 +108,7 @@ docs/     screenshots, and the development history notes
 
 ## Status
 
-Version 1.3.0. A personal project, developed independently of my professional work.
+Version 1.3.1. A personal project, developed independently of my professional work.
 
 ## Author
 

@@ -93,7 +93,7 @@ class UpgradeAndRestoreTest {
     @Test
     fun verifyUpgradeAndRestore() {
         requireDisposableInstall()
-        assertEquals(5L, appVersionCode(context))
+        assertEquals(6L, appVersionCode(context))
         assertTrue(hasPin(context))
         assertFalse(checkPin(context, "1234"))
         assertTrue(checkPin(context, "6842"))

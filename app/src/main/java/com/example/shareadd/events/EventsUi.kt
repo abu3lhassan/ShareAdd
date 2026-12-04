@@ -77,6 +77,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import com.example.shareadd.ShareMessagePreview
+import com.example.shareadd.SharePhotoToggle
 import com.example.shareadd.ImagePreview
 import com.example.shareadd.ImageThumbnails
 import com.example.shareadd.Place
@@ -865,7 +867,9 @@ fun InvitationPreviewDialog(
     var confirmForceTemplate by rememberSaveable(event.id) { mutableStateOf(false) }
     var pickShareDate by rememberSaveable(event.id) { mutableStateOf(false) }
     var updateEventTimes by rememberSaveable(event.id) { mutableStateOf(false) }
-    var includePhoto by rememberSaveable(event.id) { mutableStateOf(false) }
+    var includePhoto by rememberSaveable(event.id) { mutableStateOf(true) }
+    var editing by rememberSaveable(event.id) { mutableStateOf(false) }
+    var showOptions by rememberSaveable(event.id) { mutableStateOf(false) }
     var includeQr by rememberSaveable(event.id) { mutableStateOf(false) }
     var pickTimeFor by rememberSaveable(event.id) { mutableStateOf<String?>(null) } // "time", "opening" or "iqama"
     var showPhotoPicker by rememberSaveable(event.id) { mutableStateOf(false) }
@@ -910,11 +914,7 @@ fun InvitationPreviewDialog(
         return e.copy(templateId = resolved.template.id, invitationText = renderEvent(e, resolved.template.body).text, textEdited = false, updatedAt = System.currentTimeMillis())
     }
 
-    /**
-     * Saved only through a share/copy action, in one update:
-     *  - the session date and times, when "update the event with these values" is ticked (never otherwise);
-     *  - the house photo actually shared, so the event remembers it (the place photo itself is untouched).
-     */
+    // The explicit save action applies the session values and final message to the event.
     fun saveInvitationEdits() {
         val now = System.currentTimeMillis()
         var updated = event
@@ -964,259 +964,222 @@ fun InvitationPreviewDialog(
                     ) { Text(if (arabic) "تحديث بيانات الموقع من العنوان المحفوظ" else "Update place details from the saved place") }
                 }
 
-                // ---- date and times for this share
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(if (arabic) "تاريخ وأوقات هذه المشاركة" else "Date and times for this share", fontWeight = FontWeight.SemiBold)
-                        // the weekday shown here is derived from the chosen date; it is never chosen separately
-                        OutlinedButton(onClick = { pickShareDate = true }, modifier = Modifier.fillMaxWidth()) {
-                            Text("📅 " + formatEventDate(sessionDate, uiLang).ifBlank { if (arabic) "التاريخ: اختيار" else "Date: Choose" })
-                        }
-                        Text(if (arabic) "طريقة عرض الموعد" else "Show the day as", style = MaterialTheme.typography.bodySmall)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(selected = !sessionShowDate, onClick = { sessionShowDate = false }, label = { Text(if (arabic) "اليوم فقط" else "Day only") })
-                            FilterChip(selected = sessionShowDate, onClick = { sessionShowDate = true }, label = { Text(if (arabic) "اليوم والتاريخ" else "Day and date") })
-                        }
-                        OutlinedButton(onClick = { pickTimeFor = "time" }, modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                (if (isPrayer) if (arabic) "⏰ وقت الصلاة: " else "⏰ Prayer time: " else if (arabic) "⏰ الوقت: " else "⏰ Time: ") +
-                                    timeLabel(sessionTime).ifBlank { if (arabic) "اختيار" else "Choose" },
-                                maxLines = 1
-                            )
-                        }
-                        OutlinedButton(onClick = { pickTimeFor = "opening" }, modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                if (sessionOpening.isBlank()) if (arabic) "🚪 فتح الباب (اختياري)" else "🚪 Doors open (optional)"
-                                else (if (arabic) "🚪 فتح الباب: " else "🚪 Doors open: ") + timeLabel(sessionOpening),
-                                maxLines = 1
-                            )
-                        }
-                        if (sessionOpening.isNotBlank()) {
-                            TextButton(onClick = { sessionOpening = "" }) { Text(if (arabic) "مسح وقت فتح الباب" else "Clear doors-open time") }
-                        }
-                        if (isPrayer) {
-                            OutlinedButton(onClick = { pickTimeFor = "iqama" }, modifier = Modifier.fillMaxWidth()) {
+                ShareMessagePreview(arabic, text, editing, { editing = !editing }) {
+                    if (finalTextEdit == null) editedBase = freshText
+                    finalTextEdit = it
+                }
+                if (selectedPhoto != null) {
+                    SharePhotoToggle(if (arabic) "إرفاق الصورة" else "Include photo", includePhoto) { includePhoto = it }
+                } else if (photoChoice.previousUnavailable) {
+                    Text(
+                        if (arabic) "صورة الدعوة السابقة غير متاحة." else "The previous invitation photo is unavailable.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                if (selectedPhoto == null && photoChoice.available.isNotEmpty()) {
+                    TextButton(onClick = { showPhotoPicker = true }) {
+                        Text(if (arabic) "اختيار صورة" else "Choose a photo")
+                    }
+                }
+                if (qrToShare) {
+                    Text(
+                        if (arabic) "رمز QR مرفق" else "QR code included",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(onClick = { showOptions = !showOptions }) {
+                    Text(if (showOptions) {
+                        if (arabic) "إخفاء خيارات المشاركة" else "Hide share options"
+                    } else {
+                        if (arabic) "خيارات المشاركة" else "Share options"
+                    })
+                }
+                if (showOptions) {
+                    // ---- date and times for this share
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(if (arabic) "تاريخ وأوقات هذه المشاركة" else "Date and times for this share", fontWeight = FontWeight.SemiBold)
+                            // the weekday shown here is derived from the chosen date; it is never chosen separately
+                            OutlinedButton(onClick = { pickShareDate = true }, modifier = Modifier.fillMaxWidth()) {
+                                Text("📅 " + formatEventDate(sessionDate, uiLang).ifBlank { if (arabic) "التاريخ: اختيار" else "Date: Choose" })
+                            }
+                            Text(if (arabic) "طريقة عرض الموعد" else "Show the day as", style = MaterialTheme.typography.bodySmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(selected = !sessionShowDate, onClick = { sessionShowDate = false }, label = { Text(if (arabic) "اليوم فقط" else "Day only") })
+                                FilterChip(selected = sessionShowDate, onClick = { sessionShowDate = true }, label = { Text(if (arabic) "اليوم والتاريخ" else "Day and date") })
+                            }
+                            OutlinedButton(onClick = { pickTimeFor = "time" }, modifier = Modifier.fillMaxWidth()) {
                                 Text(
-                                    if (sessionIqama.isBlank()) if (arabic) "🕋 وقت الإقامة (اختياري)" else "🕋 Iqama time (optional)"
-                                    else (if (arabic) "🕋 وقت الإقامة: " else "🕋 Iqama: ") + timeLabel(sessionIqama),
+                                    (if (isPrayer) if (arabic) "⏰ وقت الصلاة: " else "⏰ Prayer time: " else if (arabic) "⏰ الوقت: " else "⏰ Time: ") +
+                                        timeLabel(sessionTime).ifBlank { if (arabic) "اختيار" else "Choose" },
                                     maxLines = 1
                                 )
                             }
-                            if (sessionIqama.isNotBlank()) {
-                                TextButton(onClick = { sessionIqama = "" }) { Text(if (arabic) "مسح وقت الإقامة" else "Clear iqama time") }
-                            }
-                        }
-                        OutlinedTextField(
-                            value = sessionNotes,
-                            onValueChange = { sessionNotes = it },
-                            label = { Text(if (arabic) "التنويهات (لهذه المشاركة)" else "Notices (for this share)") },
-                            supportingText = {
-                                Text(if (arabic) "سطر لكل بند. عنوان التنويهات يأتي من القالب." else "One item per line. The notices heading comes from the template.")
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
-                            minLines = 3
-                        )
-                        Text(if (arabic) "القالب" else "Template", style = MaterialTheme.typography.bodySmall)
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(templateOptions, key = { it.id }) { c ->
-                                FilterChip(selected = sessionTemplate.template.id == c.id, onClick = { chooseTemplate(c.id) }, label = { Text(c.name) })
-                            }
-                        }
-                        if (sessionTemplate.fallback) {
-                            Text(
-                                if (arabic) "قالب هذه المناسبة لم يعد موجودًا؛ يُستخدم بدلًا منه «${sessionTemplate.template.name}»."
-                                else "This event's template no longer exists; \"${sessionTemplate.template.name}\" is used instead.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                        if (timesChanged) {
-                            Text(
-                                (if (arabic) "لهذه المشاركة فقط. المحفوظ في المناسبة: " else "For this share only. Saved in the event: ") +
-                                    listOf(formatEventDateShort(event.date, uiLang), timeLabel(event.time), timeLabel(event.openingTime).let { if (it.isBlank()) "" else (if (arabic) "فتح الباب " else "doors ") + it })
-                                        .filter { it.isNotBlank() }.joinToString(" — ").ifBlank { "—" },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            CheckRow(
-                                checked = updateEventTimes,
-                                label = if (arabic) "حفظ هذه التعديلات في المناسبة" else "Save these changes to the event",
-                                onChange = { updateEventTimes = it }
-                            )
-                            TextButton(onClick = {
-                                sessionTime = event.time; sessionOpening = event.openingTime; sessionDate = event.date
-                                sessionIqama = event.iqamaTime; sessionShowDate = event.showDate; sessionNotes = event.notes
-                                sessionTemplateId = event.templateId; finalTextEdit = null; forceTemplate = false; updateEventTimes = false
-                            }) {
-                                Text(if (arabic) "الرجوع للقيم المحفوظة" else "Back to saved values")
-                            }
-                        }
-                    }
-                }
-
-                // ---- house photo
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(if (arabic) "📷 صورة المنزل" else "📷 House photo", fontWeight = FontWeight.SemiBold)
-                        if (photoChoice.previousUnavailable) {
-                            Text(
-                                if (arabic) "صورة الدعوة المختارة سابقًا لم تعد متاحة. اختر صورة أخرى أو شارك بدون صورة."
-                                else "The invitation photo chosen before is no longer available. Choose another photo or share without one.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                        if (photoChoice.available.isEmpty()) {
-                            if (!photoChoice.previousUnavailable) {
+                            OutlinedButton(onClick = { pickTimeFor = "opening" }, modifier = Modifier.fillMaxWidth()) {
                                 Text(
-                                    if (linkedPlace == null && event.placeId != null)
-                                        if (arabic) "الموقع المرتبط محذوف ولا توجد صورة محفوظة لهذه الدعوة." else "The linked place was deleted and this invitation has no saved photo."
-                                    else if (arabic) "لا توجد صور محفوظة لهذا الموقع." else "This place has no saved photos.",
+                                    if (sessionOpening.isBlank()) if (arabic) "🚪 فتح الباب (اختياري)" else "🚪 Doors open (optional)"
+                                    else (if (arabic) "🚪 فتح الباب: " else "🚪 Doors open: ") + timeLabel(sessionOpening),
+                                    maxLines = 1
+                                )
+                            }
+                            if (sessionOpening.isNotBlank()) {
+                                TextButton(onClick = { sessionOpening = "" }) { Text(if (arabic) "مسح وقت فتح الباب" else "Clear doors-open time") }
+                            }
+                            if (isPrayer) {
+                                OutlinedButton(onClick = { pickTimeFor = "iqama" }, modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        if (sessionIqama.isBlank()) if (arabic) "🕋 وقت الإقامة (اختياري)" else "🕋 Iqama time (optional)"
+                                        else (if (arabic) "🕋 وقت الإقامة: " else "🕋 Iqama: ") + timeLabel(sessionIqama),
+                                        maxLines = 1
+                                    )
+                                }
+                                if (sessionIqama.isNotBlank()) {
+                                    TextButton(onClick = { sessionIqama = "" }) { Text(if (arabic) "مسح وقت الإقامة" else "Clear iqama time") }
+                                }
+                            }
+                            OutlinedTextField(
+                                value = sessionNotes,
+                                onValueChange = { sessionNotes = it },
+                                label = { Text(if (arabic) "التنويهات (لهذه المشاركة)" else "Notices (for this share)") },
+                                supportingText = {
+                                    Text(if (arabic) "سطر لكل بند. عنوان التنويهات يأتي من القالب." else "One item per line. The notices heading comes from the template.")
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
+                                minLines = 3
+                            )
+                            Text(if (arabic) "القالب" else "Template", style = MaterialTheme.typography.bodySmall)
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(templateOptions, key = { it.id }) { c ->
+                                    FilterChip(selected = sessionTemplate.template.id == c.id, onClick = { chooseTemplate(c.id) }, label = { Text(c.name) })
+                                }
+                            }
+                            if (sessionTemplate.fallback) {
+                                Text(
+                                    if (arabic) "قالب هذه المناسبة لم يعد موجودًا؛ يُستخدم بدلًا منه «${sessionTemplate.template.name}»."
+                                    else "This event's template no longer exists; \"${sessionTemplate.template.name}\" is used instead.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            if (timesChanged) {
+                                Text(
+                                    (if (arabic) "لهذه المشاركة فقط. المحفوظ في المناسبة: " else "For this share only. Saved in the event: ") +
+                                        listOf(formatEventDateShort(event.date, uiLang), timeLabel(event.time), timeLabel(event.openingTime).let { if (it.isBlank()) "" else (if (arabic) "فتح الباب " else "doors ") + it })
+                                            .filter { it.isNotBlank() }.joinToString(" — ").ifBlank { "—" },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                            }
-                        } else {
-                            if (selectedPhoto != null) {
                                 CheckRow(
-                                    checked = includePhoto,
-                                    label = if (arabic) "إرفاق صورة المنزل" else "Attach the house photo",
-                                    onChange = { includePhoto = it }
+                                    checked = updateEventTimes,
+                                    label = if (arabic) "حفظ هذه التعديلات في المناسبة" else "Save these changes to the event",
+                                    onChange = { updateEventTimes = it }
                                 )
-                                if (includePhoto) HousePhotoPreview(selectedPhoto, if (arabic) "صورة المنزل المختارة" else "Selected house photo")
-                            }
-                            if (linkedPlace != null) {
-                                OutlinedButton(onClick = { showPhotoPicker = true }, modifier = Modifier.fillMaxWidth()) {
-                                    Text(
-                                        if (selectedPhoto == null) if (arabic) "اختيار صورة (${photoChoice.available.size})" else "Choose a photo (${photoChoice.available.size})"
-                                        else if (arabic) "تغيير الصورة (${photoChoice.available.size})" else "Change photo (${photoChoice.available.size})"
-                                    )
+                                TextButton(onClick = {
+                                    sessionTime = event.time; sessionOpening = event.openingTime; sessionDate = event.date
+                                    sessionIqama = event.iqamaTime; sessionShowDate = event.showDate; sessionNotes = event.notes
+                                    sessionTemplateId = event.templateId; finalTextEdit = null; forceTemplate = false; updateEventTimes = false
+                                }) {
+                                    Text(if (arabic) "الرجوع للقيم المحفوظة" else "Back to saved values")
                                 }
                             }
                         }
                     }
-                }
 
-                // ---- QR
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        CheckRow(
-                            checked = qrToShare,
-                            enabled = qrLink != null,
-                            label = if (arabic) "إرفاق رمز QR لرابط الموقع" else "Attach the QR code of the place link",
-                            onChange = { includeQr = it }
-                        )
-                        if (qrLink == null || includeQr) QrPreview(arabic, event.place.url, 160)
+                    if (selectedPhoto != null && includePhoto) {
+                        HousePhotoPreview(selectedPhoto, if (arabic) "صورة الدعوة" else "Invitation photo")
                     }
-                }
-
-                // ---- the invitation exactly as it will be shared
-                Text(if (arabic) "نص الدعوة" else "Invitation text", fontWeight = FontWeight.SemiBold)
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
-                ) {
-                    OutlinedTextField(
-                        value = text,
-                        onValueChange = {
-                            if (finalTextEdit == null) editedBase = freshText
-                            finalTextEdit = it
-                        },
-                        modifier = Modifier.fillMaxWidth().padding(6.dp),
-                        textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
-                        minLines = 6
-                    )
-                }
-                Text(
-                    if (arabic) "يمكنك تعديل النص هنا لهذه المشاركة فقط؛ ما تراه هو ما سيُرسل." else "You can edit the text here for this share only; what you see is what is sent.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                // a manual text is never overwritten by a value change: warn, and update it only on an explicit, confirmed action
-                val manualText = finalTextEdit != null || shareTextResult.source == ShareTextSource.MANUAL_KEPT
-                if (manualText) {
-                    if (editStale) {
-                        Text(
-                            if (arabic) "تغيّرت القيم (الوقت أو الإقامة أو فتح الباب أو التاريخ أو التنويهات أو القالب) بعد تعديل النص يدويًا؛ النص أعلاه لا يحتوي القيم الجديدة."
-                            else "Values (time, iqama, doors open, date, notices or template) changed after the text was edited by hand; the text above does not contain the new values.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    } else {
-                        Text(
-                            if (arabic) "النص معدّل يدويًا؛ لا يتغير تلقائيًا عند تغيير القيم." else "The text is edited by hand; it does not change automatically when values change.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                    }
-                    TextButton(onClick = { confirmForceTemplate = true }) {
-                        Text(if (arabic) "تحديث النص بأحدث القيم" else "Update text with latest values")
-                    }
-                }
-
-                val parts = listOfNotNull(
-                    if (arabic) "النص" else "text",
-                    if (photoToShare != null) if (arabic) "صورة المنزل" else "house photo" else null,
-                    if (qrToShare) if (arabic) "رمز QR" else "QR code" else null
-                )
-                Text(
-                    (if (arabic) "سيُرسل: " else "Will send: ") + parts.joinToString(" + "),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (updateEventTimes && timesChanged) {
-                    OutlinedButton(onClick = { saveInvitationEdits() }, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (arabic) "حفظ التغييرات في المناسبة" else "Save changes to event")
-                    }
-                }
-                Button(
-                    onClick = {
-                        val photoUri = photoToShare?.let { shareAddImageUri(context, it) }
-                        if (photoToShare != null && photoUri == null) {
-                            Toast.makeText(
-                                context,
-                                if (arabic) "تعذر إرفاق صورة المنزل؛ ستُشارك الدعوة بدونها" else "The house photo could not be attached; sharing without it",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                    if (selectedPhoto != null && photoChoice.available.size > 1) {
+                        TextButton(onClick = { showPhotoPicker = true }) {
+                            Text(if (arabic) "تغيير الصورة" else "Change photo")
                         }
-                        val qrFile = if (qrToShare) QrCodes.savePng(context, qrLink!!) else null
-                        shareInvitation(context, text, photoUri, qrFile, chooser)
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text(if (arabic) "مشاركة الدعوة" else "Share invitation") }
-                if (qrLink != null) {
+                    }
+
+                    // ---- QR
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            CheckRow(
+                                checked = qrToShare,
+                                enabled = qrLink != null,
+                                label = if (arabic) "إرفاق رمز QR لرابط الموقع" else "Attach the QR code of the place link",
+                                onChange = { includeQr = it }
+                            )
+                            if (qrLink == null || includeQr) QrPreview(arabic, event.place.url, 160)
+                        }
+                    }
+
+                    // a manual text is never overwritten by a value change: warn, and update it only on an explicit, confirmed action
+                    val manualText = finalTextEdit != null || shareTextResult.source == ShareTextSource.MANUAL_KEPT
+                    if (manualText) {
+                        if (editStale) {
+                            Text(
+                                if (arabic) "تغيّرت القيم (الوقت أو الإقامة أو فتح الباب أو التاريخ أو التنويهات أو القالب) بعد تعديل النص يدويًا؛ النص أعلاه لا يحتوي القيم الجديدة."
+                                else "Values (time, iqama, doors open, date, notices or template) changed after the text was edited by hand; the text above does not contain the new values.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        } else {
+                            Text(
+                                if (arabic) "النص معدّل يدويًا؛ لا يتغير تلقائيًا عند تغيير القيم." else "The text is edited by hand; it does not change automatically when values change.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                        TextButton(onClick = { confirmForceTemplate = true }) {
+                            Text(if (arabic) "تحديث النص بأحدث القيم" else "Update text with latest values")
+                        }
+                    }
+
+                    if (updateEventTimes && timesChanged) {
+                        OutlinedButton(onClick = { saveInvitationEdits() }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (arabic) "حفظ التغييرات في المناسبة" else "Save changes to event")
+                        }
+                    }
+                    if (qrLink != null) {
+                        OutlinedButton(
+                            onClick = { QrCodes.share(context, QrCodes.savePng(context, qrLink), null, chooser) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(if (arabic) "مشاركة رمز QR كصورة" else "Share QR image") }
+                    }
                     OutlinedButton(
-                        onClick = { QrCodes.share(context, QrCodes.savePng(context, qrLink), null, chooser) },
+                        onClick = {
+                            copyText(context, text)
+                            Toast.makeText(context, if (arabic) "تم نسخ نص الدعوة" else "Invitation text copied", Toast.LENGTH_SHORT).show()
+                        },
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text(if (arabic) "مشاركة رمز QR كصورة" else "Share QR image") }
-                }
-                OutlinedButton(
-                    onClick = {
-                        copyText(context, text)
-                        Toast.makeText(context, if (arabic) "تم نسخ نص الدعوة" else "Invitation text copied", Toast.LENGTH_SHORT).show()
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text(if (arabic) "نسخ النص" else "Copy text") }
-                TextButton(onClick = { if (event.textEdited) confirmRegenerate = true else regenerate(event)?.let(onUpdateEvent) ?: Toast.makeText(context, if (arabic) "القالب غير موجود" else "Template not found", Toast.LENGTH_SHORT).show() }) {
-                    Text(if (arabic) "إعادة إنشاء النص من القالب" else "Rebuild text from template")
+                    ) { Text(if (arabic) "نسخ النص" else "Copy text") }
+                    TextButton(onClick = { if (event.textEdited) confirmRegenerate = true else regenerate(event)?.let(onUpdateEvent) ?: Toast.makeText(context, if (arabic) "القالب غير موجود" else "Template not found", Toast.LENGTH_SHORT).show() }) {
+                        Text(if (arabic) "إعادة إنشاء النص من القالب" else "Rebuild text from template")
+                    }
                 }
             }
         },
-        confirmButton = {},
+        confirmButton = {
+            Button(
+                onClick = {
+                    val photoUri = photoToShare?.let { shareAddImageUri(context, it) }
+                    if (photoToShare != null && photoUri == null) {
+                        Toast.makeText(
+                            context,
+                            if (arabic) "تعذر إرفاق صورة المنزل؛ ستُشارك الدعوة بدونها" else "The house photo could not be attached; sharing without it",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    val qrFile = if (qrToShare) QrCodes.savePng(context, qrLink!!) else null
+                    shareInvitation(context, text, photoUri, qrFile, chooser)
+                }
+            ) { Text(if (arabic) "مشاركة الدعوة" else "Share invitation") }
+        },
         dismissButton = { TextButton(onClick = onClose) { Text(if (arabic) "إغلاق" else "Close") } }
     )
 
